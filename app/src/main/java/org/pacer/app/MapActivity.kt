@@ -152,21 +152,25 @@ class MapActivity : Activity() {
         column.addView(buildTitleRow())
         column.addView(info)
 
+        // Everything editable lives in this shelf, which is added BELOW the map and scrolls.
+        // The map then owns the majority of the height and a long control set can never crush
+        // it to a sliver on a small phone - the core complaint this fixes.
+        val controls = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+
         // Basemaps are a row of buttons rather than a spinner: a tap is faster than opening a
         // list to pick one. Put in a horizontal scroller so five labels cannot overflow a narrow
         // phone - the row scrolls instead of clipping the last source.
         styleRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        column.addView(
+        controls.addView(
             android.widget.HorizontalScrollView(this).apply {
                 isHorizontalScrollBarEnabled = false
                 addView(styleRow)
             },
         )
 
-        // Road / satellite / hybrid, for the sources that have them. On its own row because
-        // three basemaps and three layers would not fit one line on a phone.
+        // Road / satellite / hybrid, for the sources that have them.
         layerRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        column.addView(layerRow)
+        controls.addView(layerRow)
 
         val editRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         // Named for what it does. It was called "Undo", which promised to reverse the last
@@ -178,7 +182,7 @@ class MapActivity : Activity() {
         removeButton = editButton(strings.remove) { removeSelectedWaypoint() }
         removeButton.isEnabled = false
         editRow.addView(removeButton)
-        column.addView(editRow)
+        controls.addView(editRow)
 
         // The sample route belongs here rather than on the route page: it is a way to put
         // points down, which is what this page does.
@@ -189,12 +193,12 @@ class MapActivity : Activity() {
                 SAMPLE_ROUTE.forEach { draft.add(it) }
             }
         })
-        column.addView(sampleRow)
+        controls.addView(sampleRow)
 
         val viewRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         viewRow.addView(button(strings.fit) { fitRoute() })
         viewRow.addView(button(strings.centre) { centreOnSubject() })
-        column.addView(viewRow)
+        controls.addView(viewRow)
 
         // Jump straight to a place by pasting coordinates or a shared map link. Panning from
         // the last point by hand to a specific track is the slowest part of picking a route;
@@ -203,7 +207,8 @@ class MapActivity : Activity() {
         val jumpInput = android.widget.EditText(this).apply {
             hint = strings.jumpHint
             setSingleLine(true)
-            textSize = 14f
+            textSize = 16f
+            minimumHeight = dp(MIN_TOUCH_DP)
         }
         jumpRow.addView(
             jumpInput,
@@ -218,14 +223,14 @@ class MapActivity : Activity() {
                 setNotice(String.format(Locale.US, strings.jumpOk, point.lat, point.lon))
             }
         })
-        column.addView(jumpRow)
+        controls.addView(jumpRow)
 
         // Moving the subject is its own control, not a press-and-hold on the map. The map's
         // one tap already means "add a waypoint", so a second meaning for a held finger was
         // both undocumented and unconfirmed; this one says what it will do, and the tap it
         // arms happens after that sentence is on screen.
         moveButton = button(strings.moveSimulationHere) { toggleMoveArmed() }
-        column.addView(
+        controls.addView(
             moveButton,
             LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -233,17 +238,21 @@ class MapActivity : Activity() {
             ),
         )
 
-        // The map gets the remaining height. It is the point of the page, and a map that
-        // shares its space with the controls ends up too short to place a point on.
+        // The map is added FIRST after the header and takes the majority of the height (with a
+        // floor), then the scrollable control shelf fills what is left. This is the whole point
+        // of the page, so it must never be the thing that gets squeezed.
         mapHolder = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                0,
-                1f,
-            )
+            minimumHeight = dp(MAP_MIN_HEIGHT_DP)
         }
-        column.addView(mapHolder)
+        column.addView(
+            mapHolder,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, MAP_WEIGHT),
+        )
+        column.addView(
+            android.widget.ScrollView(this).apply { addView(controls) },
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, CONTROLS_WEIGHT),
+        )
 
         // NO START, STOP, PAUSE, SPEED OR LOOP HERE.
         //
@@ -764,6 +773,12 @@ class MapActivity : Activity() {
     private fun button(label: String, onClick: () -> Unit): Button =
         Button(this).apply {
             text = label
+            isAllCaps = false
+            textSize = 15f
+            // Comfortable touch target: the default buttons were fiddly to hit on a small
+            // phone. 48 dp is the platform minimum for a target you tap without aiming.
+            minimumHeight = dp(MIN_TOUCH_DP)
+            setPadding(dp(12), dp(6), dp(12), dp(6))
             setOnClickListener { onClick() }
         }
 
@@ -778,7 +793,7 @@ class MapActivity : Activity() {
      */
     private fun editButton(label: String, onClick: () -> Unit): Button =
         button(label, onClick).apply {
-            textSize = 12f
+            textSize = 13f
             layoutParams = LinearLayout.LayoutParams(
                 0,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -792,6 +807,16 @@ class MapActivity : Activity() {
 
         /** The title row's tap targets are at least this tall, as the platform guidance asks. */
         const val TITLE_ROW_MIN_HEIGHT_DP = 48
+
+        /** Minimum height of any tappable control: the platform's 48 dp touch-target floor. */
+        const val MIN_TOUCH_DP = 48
+
+        /** The map never gets shorter than this, however many controls there are. */
+        const val MAP_MIN_HEIGHT_DP = 220
+
+        /** Share of the stretchy space the map takes versus the control shelf (1.7 : 1). */
+        const val MAP_WEIGHT = 1.7f
+        const val CONTROLS_WEIGHT = 1.0f
 
         /** Space between the back control and the heading beside it. */
         const val TITLE_GAP_DP = 12

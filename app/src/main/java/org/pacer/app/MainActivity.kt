@@ -341,6 +341,9 @@ class MainActivity : Activity() {
      */
     private var savedRunSettings: RunSettings? = null
 
+    /** Whether the Download/Pacer route scan has run this process; it runs once on start. */
+    private var routeScanDone = false
+
     /**
      * True while [restoreFromStore] is filling the controls.
      *
@@ -645,6 +648,9 @@ class MainActivity : Activity() {
         // The list above lives in the app's private storage, which the user cannot open.
         // This writes copies into Download/Pacer so they can be backed up or moved.
         root.addView(action(strings.exportRoutes) { exportRoutes() })
+        // The read side of export: pull any route files back into the list. It also runs once
+        // automatically on app start, but a manual button lets the user refresh on demand.
+        root.addView(action(strings.scanRoutesImport) { scanAndImportRoutes(auto = false) })
         return root
     }
 
@@ -1296,6 +1302,12 @@ class MainActivity : Activity() {
         draft = store.load()
         renderRoute()
         renderSavedRoutes()
+        // Read the shared folder once per process so route files the user exported (or copied
+        // in) come back to the list automatically - the read half of "export".
+        if (!routeScanDone) {
+            routeScanDone = true
+            scanAndImportRoutes(auto = true)
+        }
         // A run started from the other screen carries settings this page shows; adopt them
         // only when the stored run actually changed, so a half-typed value survives a
         // permission dialog.
@@ -1500,6 +1512,32 @@ class MainActivity : Activity() {
                     )
                 } else {
                     setNotice(String.format(Locale.US, strings.exported, count, RouteExport.FOLDER))
+                }
+            }
+        }
+    }
+
+    /**
+     * Scans Download/Pacer for route files and merges new ones into the saved list.
+     *
+     * Runs once automatically on app start (auto = true) so exported/handed-off routes come
+     * back without the user doing anything, and on demand from the button (auto = false). The
+     * merge/dedupe rule lives in the core ([org.pacer.motion.SavedRoutes.importAll]) so it is
+     * tested without a device; this method only does IO and the UI report.
+     */
+    private fun scanAndImportRoutes(auto: Boolean) {
+        thread(name = "pacer-route-scan", isDaemon = true) {
+            val found = RouteLibrary.scan(this@MainActivity).map { it.name to it.points }
+            val routes = store.savedRoutes()
+            val added = routes.importAll(found)
+            if (added > 0) store.saveNamedRoutes(routes)
+            val count = added
+            runOnUiThread {
+                if (count > 0) {
+                    renderSavedRoutes()
+                    setNotice(String.format(Locale.US, strings.routeImported, count, RouteExport.FOLDER))
+                } else if (!auto) {
+                    setNotice(String.format(Locale.US, strings.routeImportNone, RouteExport.FOLDER))
                 }
             }
         }

@@ -95,9 +95,30 @@ class SavedRoutes(private val entries: MutableList<NamedRoute> = ArrayList()) {
         }
     }
 
+    /**
+     * Adds routes from an external source (route files scanned back from Download/Pacer),
+     * skipping any name already present and any candidate that is not a real route.
+     *
+     * Returns how many were added. This is the read side of the export: a handed-off route
+     * file can return to the saved list without clobbering an entry the user already has.
+     * Dedupe is by name on purpose - the exported file carries only points, so the name
+     * (the filename the user sees) is the only thing that says "this is the same route".
+     */
+    fun importAll(candidates: List<Pair<String, List<GeoPoint>>>): Int {
+        var added = 0
+        for ((name, points) in candidates) {
+            val clean = name.trim()
+            if (clean.isEmpty() || clean.length > MAX_NAME_LENGTH) continue
+            if (points.size < 2) continue
+            if (entries.any { it.name == clean }) continue
+            entries.add(NamedRoute(nextId++, clean, points.toList()))
+            added++
+        }
+        return added
+    }
+
     /** Renames in place; false when the id is unknown or the name is unusable. */
-    fun rename(id: Long, name: String): Boolean {
-        val clean = name.trim()
+    fun rename(id: Long, name: String): Boolean {        val clean = name.trim()
         if (clean.isEmpty() || clean.length > MAX_NAME_LENGTH) return false
         val index = entries.indexOfFirst { it.id == id }
         if (index < 0) return false

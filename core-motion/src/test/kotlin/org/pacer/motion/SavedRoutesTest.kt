@@ -67,6 +67,25 @@ class SavedRoutesTest {
     }
 
     @Test
+    fun `importAll adds new names and skips duplicates and unusable entries`() {
+        val routes = SavedRoutes()
+        routes.save(draft(), "Keep")
+        val added = routes.importAll(
+            listOf(
+                "Keep" to listOf(start, other),      // duplicate name -> skip
+                "New A" to listOf(start, other),     // add
+                "Bad" to listOf(start),              // too few points -> skip
+                "   " to listOf(start, other),       // blank name -> skip
+            ),
+        )
+        assertEquals(1, added)
+        assertEquals(2, routes.size)
+        assertTrue(routes.routes.any { it.name == "New A" })
+        // The duplicate did not overwrite the existing entry.
+        assertEquals(2, routes.routes.first { it.name == "Keep" }.points.size)
+    }
+
+    @Test
     fun `renaming keeps the id and refuses a blank name`() {
         val routes = SavedRoutes()
         val saved = (routes.save(draft(), "Old") as SavedRoutes.SaveResult.Saved).route
