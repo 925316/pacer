@@ -210,6 +210,11 @@ class PacerHook : XposedModule() {
         HookUtils.runCatchingLogged("system-connectivity") {
             SystemConnectivityServiceHooker.install(classLoader)
         }
+        // Report what the native global-sensor injector can see on this ROM (safe: probe only,
+        // never installs the inline hook here - that is enabled deliberately from config).
+        HookUtils.runCatchingLogged("native-sensor") {
+            org.pacer.hook.hooks.SystemAccelNative.probeOnBoot()
+        }
         logInstallReport()
     }
 

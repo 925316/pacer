@@ -40,6 +40,7 @@ object PacerConfigClient {
                 try {
                     prefs = s.getRemotePreferences(GROUP)
                     Log.i(TAG, "xposed service bound, api=${s.apiVersion}")
+                    Log.i(TAG, "native-sensor: ${org.pacer.hook.hooks.SystemAccelNative.probe()}")
                 } catch (t: Throwable) {
                     Log.e(TAG, "getRemotePreferences failed", t)
                 }
