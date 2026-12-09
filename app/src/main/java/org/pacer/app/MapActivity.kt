@@ -13,7 +13,9 @@ import org.pacer.motion.GeoMath
 import org.pacer.motion.GeoPoint
 import org.pacer.motion.MapDefaults
 import org.pacer.motion.MotionOwner
+import org.pacer.motion.PolylineEdit
 import org.pacer.motion.RouteDraft
+import org.pacer.motion.UndoStack
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -56,6 +58,24 @@ class MapActivity : Activity() {
 
     /** Deletes the tail waypoint; disabled while there is none to delete. */
     private lateinit var deleteLastButton: Button
+
+    /** The primary edit control: append the point under the centre crosshair. */
+    private lateinit var addCrosshairButton: Button
+
+    /** Steps the draft back one committed edit; disabled at the baseline. */
+    private lateinit var undoButton: Button
+
+    /** Arms insert mode: the crosshair then inserts between two points instead of appending. */
+    private lateinit var insertButton: Button
+
+    /** Snapshot undo for this editing session; in memory only, reset on load. */
+    private val undoStack = UndoStack<List<GeoPoint>>(50)
+
+    /** True while the next "+" inserts between two points instead of appending. */
+    private var insertArmed = false
+
+    /** Guards so one continuous drag pushes exactly one undo snapshot. */
+    private var dragUndoPushed = false
 
     /**
      * Arms the next tap as "put the subject here" instead of "add a waypoint".
@@ -133,6 +153,8 @@ class MapActivity : Activity() {
         super.onCreate(savedInstanceState)
         store = RouteStore(this)
         draft = store.load()
+        // The undo baseline is the draft as loaded; nothing before this is undoable.
+        undoStack.reset(draft.points.toList())
         settings = AppSettings(this)
         strings = stringsFor(settings.language)
         style = store.mapStyle() ?: MapStyle.DEFAULT
@@ -172,23 +194,47 @@ class MapActivity : Activity() {
         layerRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         controls.addView(layerRow)
 
+        // THE PRIMARY ACTION: append the point under the centre crosshair. Its own full-width
+        // row, because it is the move a route is mostly built from and must never be the button
+        // squeezed off the edge.
+        val addRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        addCrosshairButton = button(strings.addAtCrosshair) { addAtCrosshair() }.apply {
+            textSize = 16f
+        }
+        addRow.addView(
+            addCrosshairButton,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ),
+        )
+        controls.addView(addRow)
+
+        // THE SECONDARY ACTIONS: undo, insert, delete selected, delete last, clear. Put in a
+        // horizontal scroller so five labels can never clip the last one on a narrow phone.
         val editRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        // Named for what it does. It was called "Undo", which promised to reverse the last
-        // action and delivered "drop the tail point" - after a wrong drag that lost a point
-        // instead of restoring one.
-        deleteLastButton = editButton(strings.deleteLastPoint) { deleteLastWaypoint() }
-        editRow.addView(deleteLastButton)
-        editRow.addView(editButton(strings.clear) { clearDraftRoute() })
-        removeButton = editButton(strings.remove) { removeSelectedWaypoint() }
+        undoButton = compactButton(strings.undo) { undoLastEdit() }
+        editRow.addView(undoButton)
+        insertButton = compactButton(strings.insertBetween) { toggleInsertArmed() }
+        editRow.addView(insertButton)
+        removeButton = compactButton(strings.remove) { removeSelectedWaypoint() }
         removeButton.isEnabled = false
         editRow.addView(removeButton)
-        controls.addView(editRow)
+        deleteLastButton = compactButton(strings.deleteLastPoint) { deleteLastWaypoint() }
+        editRow.addView(deleteLastButton)
+        editRow.addView(compactButton(strings.clear) { clearDraftRoute() })
+        controls.addView(
+            android.widget.HorizontalScrollView(this).apply {
+                isHorizontalScrollBarEnabled = false
+                addView(editRow)
+            },
+        )
 
         // The sample route belongs here rather than on the route page: it is a way to put
         // points down, which is what this page does.
         val sampleRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         sampleRow.addView(button(strings.loadSample) {
-            editDraft {
+            pushUndoForEdit {
                 draft.clear()
                 SAMPLE_ROUTE.forEach { draft.add(it) }
             }
@@ -297,7 +343,11 @@ class MapActivity : Activity() {
             initialZoom = previous?.zoom ?: MapDefaults.ZOOM,
         )
         created.onTap = { point ->
-            if (moveArmed) moveSubjectTo(point) else editDraft { draft.add(point) }
+            when {
+                moveArmed -> moveSubjectTo(point)
+                insertArmed -> insertAtTarget(point)
+                else -> pushUndoForEdit { draft.add(point) }
+            }
         }
         created.onWaypointTap = { index ->
             // Armed, the map means one thing everywhere: a dot is a place too, and treating
@@ -308,6 +358,8 @@ class MapActivity : Activity() {
                 selectWaypoint(index)
             }
         }
+        // A press landed on a point: a drag is about to begin, so reset the one-snapshot guard.
+        created.onWaypointGrab = { dragUndoPushed = false }
         // Holding the map no longer moves the subject. The callback stays set because the
         // view still buzzes on a hold (and swallows the release that follows), and a haptic
         // with no consequence is worse than one that names the control that replaced it.
@@ -315,9 +367,12 @@ class MapActivity : Activity() {
         created.onLongPress = {
             setNotice(if (moveArmed) strings.moveArmedHint else strings.longPressNoMove)
         }
+        // The camera moved under a stationary reticle: re-aim the insert highlight.
+        created.onCameraMoved = { updateInsertHighlight() }
         created.onWaypointMoving = { index, point ->
-            // Nothing saved here: a save per motion event would write prefs hundreds of
-            // times a second. The drop is the moment the route changed.
+            // Nothing pushed or saved here: this fires dozens of times per drag. The draft is
+            // updated in place so the map and the length follow the finger; ONE undo snapshot
+            // is taken at the drop, not per motion event.
             if (index < draft.size) {
                 draft.replaceAt(index, point)
                 created.setRoute(draft.points.toList(), draft.points.toList())
@@ -325,10 +380,20 @@ class MapActivity : Activity() {
             }
         }
         created.onWaypointDropped = { index, point ->
-            // Forced: the drag has been writing the draft all along so the map and the
-            // length follow the finger, so the draft already holds this point and a
-            // difference check would find nothing to save. The drop is what makes it real.
-            editDraft(force = true) { if (index < draft.size) draft.replaceAt(index, point) }
+            if (index < draft.size) {
+                draft.replaceAt(index, point)
+                // One snapshot for the whole drag, capturing the state AFTER the drop, so a
+                // single Undo returns the pre-drag geometry.
+                if (!dragUndoPushed) {
+                    undoStack.push(draft.points.toList())
+                    dragUndoPushed = true
+                }
+                store.save(draft)
+                selectedWaypoint = index
+                removeButton.isEnabled = true
+                created.setSelectedWaypoint(index)
+                render()
+            }
         }
         created.setRoute(draft.points.toList(), draft.points.toList())
         mapHolder.removeAllViews()
@@ -340,6 +405,9 @@ class MapActivity : Activity() {
             ),
         )
         map = created
+        // Carry the current arming across a basemap switch: the map is rebuilt, not reset.
+        created.waypointDragEnabled = !moveArmed
+        updateInsertHighlight()
         updateStyleButtons()
         updateLayerButtons()
     }
@@ -454,6 +522,9 @@ class MapActivity : Activity() {
         }
         // Reload in case another screen changed the draft while we were away.
         draft = store.load()
+        // The reload is a NEW baseline: undo must not jump to points another screen replaced.
+        undoStack.reset(draft.points.toList())
+        dragUndoPushed = false
         // A waypoint index from before the reload no longer names the same point when the
         // other screen removed or reordered one; a stale Remove button would delete the
         // wrong waypoint.
@@ -479,20 +550,23 @@ class MapActivity : Activity() {
     }
 
     /**
-     * Every edit to the draft goes through here.
+     * Every DISCRETE edit to the draft goes through here: add, insert, remove, delete-last,
+     * clear, load-sample.
      *
-     * One place, because saving and redrawing must happen together: a saved draft the map has
-     * not drawn is invisible, and a drawn route the other screen cannot read is worse.
+     * The snapshot is pushed AFTER [change] runs and before [render], because [UndoStack] keeps
+     * `entries[cursor]` equal to the current state: pushing the pre-change state would leave the
+     * stack one step behind the draft, and a second undo would skip a state. Undo therefore
+     * returns the previous committed geometry. Saving and redrawing happen together here so a
+     * saved draft the map has not drawn can never exist.
      *
-     * [force] saves even when the JSON is unchanged, for a caller that has already mutated
-     * the draft in place and now only wants it written.
+     * A drag is the one edit that does not go through this: it fires dozens of MOVE events and
+     * pushes its single snapshot at the drop (see [installMap]).
      */
-    private fun editDraft(force: Boolean = false, change: () -> Unit) {
-        val before = draft.toJson()
+    private fun pushUndoForEdit(change: () -> Unit) {
         change()
-        if (!force && draft.toJson() == before) return
         // An index read before the edit may now name a different point.
         clearSelection()
+        undoStack.push(draft.points.toList())
         store.save(draft)
         render()
     }
@@ -503,6 +577,11 @@ class MapActivity : Activity() {
         // A control that would do nothing must look like it does nothing; the same rule the
         // map-style buttons follow.
         deleteLastButton.isEnabled = geometry.isNotEmpty()
+        undoButton.isEnabled = undoStack.canUndo
+        insertButton.isEnabled = geometry.size >= 2
+        // Insert mode cannot survive the draft shrinking below one segment.
+        if (insertArmed && geometry.size < 2) setInsertArmed(false)
+        updateInsertHighlight()
         updateInfo()
         updateLivePosition()
     }
@@ -548,14 +627,15 @@ class MapActivity : Activity() {
      * points, and this page is where the points are.
      */
     private fun clearDraftRoute() {
+        if (draft.size == 0) return
         if (draft.size < 2) {
-            editDraft { draft.clear() }
+            pushUndoForEdit { draft.clear() }
             return
         }
         android.app.AlertDialog.Builder(this)
             .setTitle(strings.clearRouteTitle)
             .setMessage(String.format(Locale.US, strings.clearRouteMessage, draft.size))
-            .setPositiveButton(strings.clear) { _, _ -> editDraft { draft.clear() } }
+            .setPositiveButton(strings.clear) { _, _ -> pushUndoForEdit { draft.clear() } }
             .setNegativeButton(strings.cancel, null)
             .show()
     }
@@ -563,20 +643,121 @@ class MapActivity : Activity() {
     private fun removeSelectedWaypoint() {
         val index = selectedWaypoint
         if (index < 0 || index >= draft.size) return
-        clearSelection()
-        editDraft { draft.removeAt(index) }
+        pushUndoForEdit { draft.removeAt(index) }
     }
 
     /**
      * Drops the last placed waypoint.
      *
-     * The edit row's first control is named after this action rather than after "undo":
-     * the draft has no history, so it can only remove from the tail, and a label that
-     * promised to reverse a drag would be wrong in exactly the case users try it.
+     * Kept as a fast tail delete even though undo is now the general safety net: "remove the
+     * point I just placed" is a common, unambiguous action, and Undo covers it too.
      */
     private fun deleteLastWaypoint() {
         if (draft.size <= 0) return
-        editDraft { draft.removeAt(draft.size - 1) }
+        pushUndoForEdit { draft.removeAt(draft.size - 1) }
+    }
+
+    // ---------------------------------------------------------------------
+    // Crosshair add / insert / undo
+    // ---------------------------------------------------------------------
+
+    /**
+     * Appends the point under the centre crosshair.
+     *
+     * This is the primary way a route is built: aim by panning the map, confirm with one tap.
+     * In insert mode the same control inserts between two points instead of appending.
+     */
+    private fun addAtCrosshair() {
+        val map = this.map ?: return
+        if (moveArmed) {
+            setNotice(strings.moveArmedHint)
+            return
+        }
+        if (insertArmed) {
+            insertAtTarget(map.crosshairPoint())
+            return
+        }
+        pushUndoForEdit { draft.add(map.crosshairPoint()) }
+        setNotice(String.format(Locale.US, strings.addAtCrosshairOk, draft.size))
+    }
+
+    /**
+     * Inserts a point into the segment nearest [target], snapping to the projection on the line.
+     *
+     * "Too far" is judged in metres (the segment's perpendicular offset), not screen pixels, so
+     * the threshold means the same thing at every zoom and every basemap.
+     */
+    private fun insertAtTarget(target: GeoPoint) {
+        val ins = PolylineEdit.nearestInsertion(draft.points, target)
+        if (ins == null || ins.offsetMeters > INSERT_MAX_METERS) {
+            setNotice(strings.insertTooFar)
+            return
+        }
+        pushUndoForEdit { draft.insertAt(ins.insertAt, ins.projected) }
+        // pushUndoForEdit cleared the selection; select the freshly inserted point so it can be
+        // nudged immediately, and leave insert mode.
+        selectedWaypoint = ins.insertAt
+        removeButton.isEnabled = true
+        map?.setSelectedWaypoint(ins.insertAt)
+        setInsertArmed(false)
+        setNotice(strings.insertOk)
+    }
+
+    /** Toggles insert mode, which is mutually exclusive with the move-simulation arming. */
+    private fun toggleInsertArmed() {
+        if (insertArmed) {
+            setInsertArmed(false)
+            setNotice(null)
+            return
+        }
+        if (draft.size < 2) {
+            setNotice(strings.insertArmedHint)
+            return
+        }
+        // One tap cannot mean two things: entering insert mode leaves move mode.
+        if (moveArmed) setMoveArmed(false)
+        setInsertArmed(true)
+        setNotice(strings.insertArmedHint)
+    }
+
+    private fun setInsertArmed(armed: Boolean) {
+        insertArmed = armed
+        if (::addCrosshairButton.isInitialized) {
+            // The primary control changes meaning in insert mode; say so on the button.
+            addCrosshairButton.text = if (armed) strings.insertHere else strings.addAtCrosshair
+        }
+        if (::insertButton.isInitialized) {
+            insertButton.alpha = if (armed) 0.5f else 1f
+        }
+        updateInsertHighlight()
+    }
+
+    /** Points the map's segment highlight at the insert target, or clears it when not inserting. */
+    private fun updateInsertHighlight() {
+        val map = this.map ?: return
+        if (!insertArmed) {
+            map.setHighlightSegment(null)
+            return
+        }
+        val ins = PolylineEdit.nearestInsertion(draft.points, map.crosshairPoint())
+        map.setHighlightSegment(
+            if (ins != null && ins.offsetMeters <= INSERT_MAX_METERS) ins.segmentIndex else null,
+        )
+    }
+
+    /** Steps the draft back one committed edit, covering every add/remove/insert/drag/clear. */
+    private fun undoLastEdit() {
+        if (insertArmed) setInsertArmed(false)
+        val prev = undoStack.undo()
+        if (prev == null) {
+            setNotice(strings.nothingToUndo)
+            return
+        }
+        draft.replaceAll(prev)
+        clearSelection()
+        store.save(draft)
+        render()
+        setNotice(strings.undone)
     }
 
     // ---------------------------------------------------------------------
@@ -637,6 +818,12 @@ class MapActivity : Activity() {
     /** One label for the button and one sentence for the state line, from one flag. */
     private fun setMoveArmed(armed: Boolean) {
         moveArmed = armed
+        // While arming, a press on a point must select a destination, not drag the waypoint.
+        map?.waypointDragEnabled = !armed
+        if (armed && insertArmed) {
+            // Mutually exclusive: the two arming states cannot both be live.
+            setInsertArmed(false)
+        }
         if (::moveButton.isInitialized) {
             // Armed, the button is the way out: it says so, and the tap target that would
             // otherwise add a waypoint is a way to change one's mind, not a trap.
@@ -785,20 +972,14 @@ class MapActivity : Activity() {
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).roundToInt()
 
     /**
-     * An equal-share button for the edit row.
+     * A compact, wrap-width button for the (scrollable) secondary edit row.
      *
-     * The row carries three controls, and the honest "Delete last point" label is long
-     * enough to push the third one off a phone screen under the default sizing. Same
-     * treatment the layer row already uses.
+     * Width wraps the label rather than sharing the row: the row lives in a horizontal scroller,
+     * so five labels scroll instead of being clipped, and each stays a full 48 dp tap target.
      */
-    private fun editButton(label: String, onClick: () -> Unit): Button =
+    private fun compactButton(label: String, onClick: () -> Unit): Button =
         button(label, onClick).apply {
             textSize = 13f
-            layoutParams = LinearLayout.LayoutParams(
-                0,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                1f,
-            )
         }
 
     private companion object {
@@ -820,6 +1001,14 @@ class MapActivity : Activity() {
 
         /** Space between the back control and the heading beside it. */
         const val TITLE_GAP_DP = 12
+
+        /**
+         * How far off the line a crosshair may sit before insert refuses, in metres.
+         *
+         * Metres, not pixels: a screen threshold would mean a different real distance at every
+         * zoom and every basemap. Roughly a track's width, so a slightly-off aim still snaps.
+         */
+        const val INSERT_MAX_METERS = 25.0
 
         /**
          * A sample loop in Urumqi, the same place the map opens on.

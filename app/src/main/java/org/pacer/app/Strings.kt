@@ -339,6 +339,23 @@ interface Strings {
     val routeResumedFromPoint: String
     val mapGestureHint: String
     val waypointSelected: String
+
+    /** The crosshair editor: add at the centre reticle, undo the last edit, insert between two points. */
+    val addAtCrosshair: String
+    val addAtCrosshairOk: String
+    val addAtCrosshairHint: String
+    val undo: String
+    val nothingToUndo: String
+    val undone: String
+    val insertBetween: String
+    val insertHere: String
+    val insertArmedHint: String
+    val insertOk: String
+    val insertTooFar: String
+    val snapToLine: String
+    val snapOn: String
+    val snapOff: String
+
     val centredOnSubject: String
     val centredOnLast: String
     val simulatingWithPlan: String
@@ -695,10 +712,26 @@ object EnglishStrings : Strings {
         "Route paused where it stands; the subject reports no speed until it resumes."
     override val routeResumedFromPoint = "Route resumed from the point it stopped at."
     override val mapGestureHint =
-        "Drag to pan, pinch to zoom, tap to append a waypoint, drag a handle to move it. " +
-            "The move button changes where the simulation reports itself."
+        "Drag the map to aim the centre crosshair at the track, then tap + to add a point; " +
+            "press and hold an existing point to drag it; insert mode adds a point between two points."
     override val waypointSelected =
         "Waypoint %d of %d selected. Drag it to move, Remove deletes it, tap again to deselect."
+    override val addAtCrosshair = "+ Add at crosshair"
+    override val addAtCrosshairOk = "Added waypoint %d at the crosshair."
+    override val addAtCrosshairHint =
+        "Drag the map so the centre crosshair sits on the track, then tap + to add a point."
+    override val undo = "Undo"
+    override val nothingToUndo = "Nothing to undo."
+    override val undone = "Undid the last edit."
+    override val insertBetween = "Insert"
+    override val insertHere = "Insert here"
+    override val insertArmedHint =
+        "Insert mode: aim the crosshair at a segment, then tap + to insert a point between two points."
+    override val insertOk = "Inserted a waypoint between the two points."
+    override val insertTooFar = "The crosshair is not near the line; move it onto a segment first."
+    override val snapToLine = "Snap to line"
+    override val snapOn = "Snap on"
+    override val snapOff = "Snap off"
     override val centredOnSubject = "Centred on the subject at %.5f, %.5f."
     override val centredOnLast = "Centred on the last waypoint."
     override val simulatingWithPlan =
@@ -1026,8 +1059,22 @@ object ChineseStrings : Strings {
     override val routePausedWhereItStands = "路线已在原地暂停，继续之前不再上报速度。"
     override val routeResumedFromPoint = "路线已从暂停处继续。"
     override val mapGestureHint =
-        "拖动平移，双指缩放，点击追加路径点，拖动圆点移动它。想改变模拟上报的位置，用上面的移动按钮。"
+        "拖动地图把中心准星对准跑道，点＋加点；点住已有点可拖动；插入模式可在两点间加点。"
     override val waypointSelected = "已选中第 %d / %d 个路径点。可拖动它，点“删除”移除，再点一次取消选中。"
+    override val addAtCrosshair = "＋准星加点"
+    override val addAtCrosshairOk = "已在准星处加上第 %d 个点。"
+    override val addAtCrosshairHint = "拖动地图把中心准星对准跑道，点＋加点。"
+    override val undo = "撤销"
+    override val nothingToUndo = "没有可撤销的操作。"
+    override val undone = "已撤销上一步。"
+    override val insertBetween = "插入"
+    override val insertHere = "插入到这里"
+    override val insertArmedHint = "插入模式：把准星对准某条线段，点＋在两点之间插入一个点。"
+    override val insertOk = "已在两点之间插入一个新的路径点。"
+    override val insertTooFar = "准星没对准线附近，挪一下再插入。"
+    override val snapToLine = "吸附到线"
+    override val snapOn = "吸附开"
+    override val snapOff = "吸附关"
     override val centredOnSubject = "已居中到模拟位置 %.5f, %.5f。"
     override val centredOnLast = "已居中到最后一个路径点。"
     override val simulatingWithPlan = "正在按变速计划模拟 %d 个路径点%s。"

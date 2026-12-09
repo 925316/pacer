@@ -126,16 +126,56 @@ internal class TileMapView(
         style = Paint.Style.FILL
     }
 
+    /**
+     * The centre crosshair: a white halo underneath a high-contrast stroke so it stays legible
+     * on pale road tiles and on dark satellite imagery alike.
+     */
+    private val crosshairHaloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        style = Paint.Style.STROKE
+        strokeWidth = 7f
+        strokeCap = Paint.Cap.ROUND
+    }
+
+    private val crosshairPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = CROSSHAIR_COLOR
+        style = Paint.Style.STROKE
+        strokeWidth = 3f
+        strokeCap = Paint.Cap.ROUND
+    }
+
+    /** Redraws the segment the insert point would fall into, so the user sees where it lands. */
+    private val highlightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = HIGHLIGHT_COLOR
+        style = Paint.Style.STROKE
+        strokeWidth = 10f
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+
     private var geometry: List<GeoPoint> = emptyList()
     private var waypoints: List<GeoPoint> = emptyList()
     private var livePoint: GeoPoint? = null
     private var selectedWaypoint = -1
+
+    /** Segment (index i, meaning i -> i+1) to redraw in the insert-highlight colour, or -1. */
+    private var highlightSegment = -1
+
+    /**
+     * When true, a press that lands on a waypoint grabs and drags it; when false the map only
+     * pans. The page turns this off while "move the simulation" is armed so a press there still
+     * selects a destination instead of silently relocating a point.
+     */
+    var waypointDragEnabled = true
 
     /** A tap on the map away from every waypoint. */
     var onTap: ((GeoPoint) -> Unit)? = null
 
     /** A tap on a waypoint, with its index. */
     var onWaypointTap: ((Int) -> Unit)? = null
+
+    /** A press landed on a waypoint and a drag is about to begin; the page should select it. */
+    var onWaypointGrab: ((Int) -> Unit)? = null
 
     /** A waypoint was dragged to a new place, while the drag is still in progress. */
     var onWaypointMoving: ((Int, GeoPoint) -> Unit)? = null
@@ -145,6 +185,9 @@ internal class TileMapView(
 
     /** A finger held still on the map, away from every waypoint. */
     var onLongPress: ((GeoPoint) -> Unit)? = null
+
+    /** The camera moved (pan/zoom/centre); the page recomputes the insert highlight from this. */
+    var onCameraMoved: (() -> Unit)? = null
 
     /** Which source this is, for the page to say out loud. */
     val label: String get() = source.label
@@ -165,6 +208,15 @@ internal class TileMapView(
         invalidate()
     }
 
+    /** Highlights the segment the next insert would land in; null clears the highlight. */
+    fun setHighlightSegment(index: Int?) {
+        val next = index ?: -1
+        if (next != highlightSegment) {
+            highlightSegment = next
+            invalidate()
+        }
+    }
+
     fun setLive(point: GeoPoint?) {
         livePoint = point
         invalidate()
@@ -182,6 +234,8 @@ internal class TileMapView(
         drawGeometry(canvas)
         drawWaypoints(canvas)
         drawLive(canvas)
+        // Last, so the reticle sits above every other layer and is always visible.
+        drawCrosshair(canvas)
     }
 
     private fun drawTiles(canvas: Canvas) {
@@ -278,6 +332,12 @@ internal class TileMapView(
         }
         canvas.drawPath(path, routeUnderlayPaint)
         canvas.drawPath(path, routePaint)
+        // The segment an insert would split, drawn on top and in a distinct colour.
+        if (highlightSegment in 0 until geometry.size - 1) {
+            val a = pixelToScreen(source.grid.pixel(geometry[highlightSegment], zoom))
+            val b = pixelToScreen(source.grid.pixel(geometry[highlightSegment + 1], zoom))
+            canvas.drawLine(a.x, a.y, b.x, b.y, highlightPaint)
+        }
     }
 
     private fun drawWaypoints(canvas: Canvas) {
@@ -298,6 +358,32 @@ internal class TileMapView(
         canvas.drawCircle(p.x, p.y, r, haloPaint)
     }
 
+    /**
+     * The fixed reticle at the exact centre of the view: a ring plus four crosshair arms.
+     *
+     * Stateless by design - it is always at (width/2, height/2), which is [centerPoint], so
+     * panning the map moves the world under a stationary mark. Each element is stroked twice:
+     * a wide white halo first (legible on any basemap), then the high-contrast colour.
+     */
+    private fun drawCrosshair(canvas: Canvas) {
+        val cx = width / 2f
+        val cy = height / 2f
+        val r = dp(CROSSHAIR_RING_DP)
+        val arm = dp(CROSSHAIR_ARM_DP)
+        val gap = dp(CROSSHAIR_GAP_DP)
+        canvas.drawCircle(cx, cy, r, crosshairHaloPaint)
+        canvas.drawCircle(cx, cy, r, crosshairPaint)
+        drawCrosshairArms(canvas, cx, cy, arm, gap, crosshairHaloPaint)
+        drawCrosshairArms(canvas, cx, cy, arm, gap, crosshairPaint)
+    }
+
+    private fun drawCrosshairArms(canvas: Canvas, cx: Float, cy: Float, arm: Float, gap: Float, paint: Paint) {
+        canvas.drawLine(cx - arm, cy, cx - gap, cy, paint)
+        canvas.drawLine(cx + gap, cy, cx + arm, cy, paint)
+        canvas.drawLine(cx, cy - arm, cx, cy - gap, paint)
+        canvas.drawLine(cx, cy + gap, cx, cy + arm, paint)
+    }
+
     /** Density-independent pixels to this view's pixels. */
     private fun dp(value: Float): Float = value * resources.displayMetrics.density
 
@@ -308,9 +394,13 @@ internal class TileMapView(
     /** Where the view is looking, as a WGS-84 coordinate; for a basemap switch. */
     fun centerPoint(): GeoPoint = source.grid.point(centerPixel, zoom)
 
+    /** The point under the centre crosshair, as WGS-84: the same as [centerPoint]. */
+    fun crosshairPoint(): GeoPoint = centerPoint()
+
     /** Centres the map on [point], leaving the zoom alone. */
     fun centerOn(point: GeoPoint) {
         centerPixel = source.grid.pixel(point, zoom)
+        onCameraMoved?.invoke()
         invalidate()
     }
 
@@ -338,6 +428,7 @@ internal class TileMapView(
         zoom = best
         val box = bounds(points, zoom)
         centerPixel = PixelPoint(box.left + box.width / 2, box.top + box.height / 2)
+        onCameraMoved?.invoke()
         invalidate()
     }
 
@@ -387,6 +478,10 @@ internal class TileMapView(
     private var downY = 0f
     private var draggedWaypoint = -1
     private var movedFar = false
+    /** The current press has actually moved the grabbed waypoint (so release is a drop, not a tap). */
+    private var dragMoved = false
+    /** The most recent geo point a drag produced, so a cancelled gesture can still commit it. */
+    private var lastDragPoint: GeoPoint? = null
     private var longPressFired = false
     private var pinchStartSpan = 0f
     private var pinchStartZoom = 0
@@ -411,13 +506,24 @@ internal class TileMapView(
                 lastX = event.x
                 lastY = event.y
                 movedFar = false
+                dragMoved = false
+                lastDragPoint = null
                 longPressFired = false
-                // Only an already selected waypoint may be dragged: the 20 dp grab radius
-                // overlaps neighbours on a dense route, so taking any hit as a drag turned
-                // "pan the map" into "silently move someone's waypoint".
-                val near = waypointNear(event.x, event.y)
-                draggedWaypoint = if (near >= 0 && near == selectedWaypoint) near else -1
-                mode = if (draggedWaypoint >= 0) Mode.WAYPOINT else Mode.PAN
+                // Any press on a point grabs and drags it: the crosshair editor trusts the undo
+                // stack to cover a wrong drag, so requiring a prior tap to select first is gone.
+                // The grab radius is tightened (16 dp, nearest only) so dense points stay sane.
+                // While the page has "move the simulation" armed, dragging is off: a press then
+                // means "put the subject here", which the tap path below still routes correctly.
+                val near = if (waypointDragEnabled) waypointNear(event.x, event.y) else -1
+                if (near >= 0) {
+                    selectedWaypoint = near
+                    draggedWaypoint = near
+                    mode = Mode.WAYPOINT
+                    onWaypointGrab?.invoke(near)
+                } else {
+                    draggedWaypoint = -1
+                    mode = Mode.PAN
+                }
                 if (mode == Mode.PAN) postDelayed(longPress, LONG_PRESS_MS)
                 return true
             }
@@ -457,13 +563,16 @@ internal class TileMapView(
                             )
                             pinchStartSpan = span(event)
                             pinchStartZoom = target
+                            onCameraMoved?.invoke()
                             invalidate()
                         }
                     }
                     return true
                 }
                 if (mode == Mode.WAYPOINT && draggedWaypoint >= 0) {
+                    dragMoved = true
                     val point = screenToGeo(event.x, event.y)
+                    lastDragPoint = point
                     // Move the handle locally first: waiting for the page would make it lag
                     // a frame behind the finger at every step.
                     if (draggedWaypoint < waypoints.size) {
@@ -482,6 +591,7 @@ internal class TileMapView(
                     removeCallbacks(longPress)
                 }
                 centerPixel = PixelPoint(centerPixel.x - dx, centerPixel.y - dy)
+                onCameraMoved?.invoke()
                 invalidate()
                 return true
             }
@@ -499,9 +609,14 @@ internal class TileMapView(
                 mode = Mode.IDLE
                 draggedWaypoint = -1
                 if (wasWaypoint && index >= 0) {
-                    // The page has been following the drag; this hands it the final point
-                    // and is what makes the change persist.
-                    onWaypointDropped?.invoke(index, screenToGeo(event.x, event.y))
+                    if (dragMoved) {
+                        // The page has been following the drag; this hands it the final point
+                        // and is what makes the change persist.
+                        onWaypointDropped?.invoke(index, screenToGeo(event.x, event.y))
+                    } else {
+                        // A press that never moved is a plain tap: select or deselect, as before.
+                        onWaypointTap?.invoke(index)
+                    }
                     return true
                 }
                 if (movedFar || longPressFired) return true
@@ -512,8 +627,15 @@ internal class TileMapView(
 
             MotionEvent.ACTION_CANCEL -> {
                 removeCallbacks(longPress)
+                // A cancelled drag (a parent stole the gesture) must still persist the point it
+                // already moved, or the draft and the stack diverge from the map.
+                if (mode == Mode.WAYPOINT && draggedWaypoint >= 0 && dragMoved) {
+                    lastDragPoint?.let { onWaypointDropped?.invoke(draggedWaypoint, it) }
+                }
                 mode = Mode.IDLE
                 draggedWaypoint = -1
+                dragMoved = false
+                lastDragPoint = null
                 return true
             }
         }
@@ -566,16 +688,25 @@ internal class TileMapView(
         const val LIVE_RADIUS_DP = 3f
 
         /**
-         * The grab radius, in dp. Deliberately twice the drawn size: a dot has to be
-         * easier to hit than it looks, never harder.
+         * The grab radius, in dp. Deliberately larger than the drawn size: a dot has to be
+         * easier to hit than it looks, never harder. Tightened from 20 dp now that ANY point
+         * can be grabbed - 16 dp keeps dense points from stealing each other's press.
          */
-        const val WAYPOINT_GRAB_DP = 20f
+        const val WAYPOINT_GRAB_DP = 16f
         val LN_2 = ln(2.0)
+
+        // The centre reticle: outer ring radius, half-length of each arm, and the clear gap
+        // left at the very centre so the exact point stays visible.
+        const val CROSSHAIR_RING_DP = 11f
+        const val CROSSHAIR_ARM_DP = 16f
+        const val CROSSHAIR_GAP_DP = 4f
 
         const val ROUTE_COLOR = 0xFF1E88E5.toInt()
         const val WAYPOINT_COLOR = 0xFF37474F.toInt()
         const val SELECTED_COLOR = 0xFFD81B60.toInt()
         const val LIVE_COLOR = 0xFFE53935.toInt()
+        const val CROSSHAIR_COLOR = 0xFF00E5FF.toInt()
+        const val HIGHLIGHT_COLOR = 0xFFFFC107.toInt()
         const val EMPTY_COLOR = 0xFFE8E8E8.toInt()
         const val BACKGROUND_COLOR = 0xFFF5F5F5.toInt()
     }
