@@ -130,9 +130,23 @@ class RoutePath(points: List<GeoPoint>, waits: List<Double> = List(points.size) 
      * the route and how far off it was.
      */
     fun nearestPoint(target: GeoPoint): NearestOnRoute {
+        val seg = nearestSegment(target)
+        return NearestOnRoute(seg.point, seg.distanceAlongMeters, seg.offsetMeters)
+    }
+
+    /**
+     * Closest point on the route to [target], additionally carrying WHICH segment it landed on.
+     *
+     * Same local flat-frame projection as [nearestPoint] (that method now delegates here, so the
+     * two can never drift apart), but the winning segment index is recorded. Segment-level
+     * callers (insert-between-two-points, snapping, segment highlighting) need that index; the
+     * along-route distance alone cannot tell them where an insert would go.
+     */
+    fun nearestSegment(target: GeoPoint): NearestSegment {
         var bestDist = Double.MAX_VALUE
         var bestAlong = 0.0
         var bestPoint = points.first()
+        var bestIndex = 0
         for (i in 0 until points.size - 1) {
             val a = points[i]
             val b = points[i + 1]
@@ -154,12 +168,20 @@ class RoutePath(points: List<GeoPoint>, waits: List<Double> = List(points.size) 
                 bestDist = d
                 bestAlong = cumLen[i] + (cumLen[i + 1] - cumLen[i]) * t
                 bestPoint = GeoMath.interpolate(a, b, t)
+                bestIndex = i
             }
         }
-        return NearestOnRoute(bestPoint, bestAlong, bestDist)
+        return NearestSegment(bestIndex, bestPoint, bestAlong, bestDist)
     }
 
     data class NearestOnRoute(
+        val point: GeoPoint,
+        val distanceAlongMeters: Double,
+        val offsetMeters: Double,
+    )
+
+    data class NearestSegment(
+        val segmentIndex: Int,
         val point: GeoPoint,
         val distanceAlongMeters: Double,
         val offsetMeters: Double,

@@ -75,6 +75,18 @@ class RouteDraft(points: List<GeoPoint> = emptyList()) {
         items.clear()
     }
 
+    /**
+     * Replace every waypoint with [points].
+     *
+     * This is the "restore a snapshot" / "load into the editor" entry point: undo replays a
+     * whole list at once, and a bulk load should not have to remove-then-add point by point.
+     * An empty list yields an empty draft (size 0, [isValid] false), exactly like [clear].
+     */
+    fun replaceAll(points: List<GeoPoint>) {
+        items.clear()
+        items.addAll(points)
+    }
+
     /** Total path length in meters, or 0.0 while there are fewer than two points. */
     fun totalLengthMeters(): Double {
         if (items.size < 2) return 0.0

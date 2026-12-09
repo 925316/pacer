@@ -136,6 +136,30 @@ class RouteDraftTest {
     }
 
     @Test
+    fun `replaceAll swaps in a whole new list and keeps geometry consistent`() {
+        val d = RouteDraft(listOf(a))
+        d.replaceAll(listOf(a, b, c))
+        assertEquals(3, d.size)
+        assertEquals(listOf(a, b, c), d.points)
+        // Length and serialization agree with a draft built the same way.
+        val reference = RouteDraft(listOf(a, b, c))
+        assertEquals(reference.totalLengthMeters(), d.totalLengthMeters(), 1e-9)
+        assertEquals(reference.toJson(), d.toJson())
+        assertTrue(d.isValid)
+    }
+
+    @Test
+    fun `replaceAll with an empty list empties the draft`() {
+        val d = RouteDraft(listOf(a, b, c))
+        d.replaceAll(emptyList())
+        assertEquals(0, d.size)
+        assertTrue(d.points.isEmpty())
+        assertFalse(d.isValid)
+        assertNull(d.toRoutePath())
+        assertEquals(0.0, d.totalLengthMeters(), 0.0)
+    }
+
+    @Test
     fun `exposed points view cannot be mutated`() {
         val d = RouteDraft(listOf(a, b))
         try {
