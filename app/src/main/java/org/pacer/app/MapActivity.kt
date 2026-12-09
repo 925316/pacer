@@ -152,10 +152,16 @@ class MapActivity : Activity() {
         column.addView(buildTitleRow())
         column.addView(info)
 
-        // Basemaps are a row of buttons rather than a spinner: there are four, and a tap is
-        // faster than opening a list to pick one.
+        // Basemaps are a row of buttons rather than a spinner: a tap is faster than opening a
+        // list to pick one. Put in a horizontal scroller so five labels cannot overflow a narrow
+        // phone - the row scrolls instead of clipping the last source.
         styleRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        column.addView(styleRow)
+        column.addView(
+            android.widget.HorizontalScrollView(this).apply {
+                isHorizontalScrollBarEnabled = false
+                addView(styleRow)
+            },
+        )
 
         // Road / satellite / hybrid, for the sources that have them. On its own row because
         // three basemaps and three layers would not fit one line on a phone.

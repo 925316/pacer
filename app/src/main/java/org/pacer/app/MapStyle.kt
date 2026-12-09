@@ -3,6 +3,7 @@ package org.pacer.app
 import org.pacer.motion.Bd09Grid
 import org.pacer.motion.GcjEsriGrid
 import org.pacer.motion.GcjTileGrid
+import org.pacer.motion.GcjTmsGrid
 import org.pacer.motion.TileGrid
 import org.pacer.motion.WebMercatorGrid
 
@@ -132,6 +133,24 @@ enum class MapStyle(
         override fun url(x: Int, y: Int, zoom: Int, layer: MapLayer): String =
             "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer" +
                 "/tile/$zoom/$y/$x"
+    },
+
+    /**
+     * Tencent satellite: the high-resolution imagery that IS reachable from mainland networks
+     * without a key (Google satellite, which the competitor proxies, is not). GCJ-02 aligned,
+     * so it shares AMap's plane and matches 高德's points. TMS-ordered tiles cut to z18; see
+     * [GcjTmsGrid]. Satellite only - Tencent's road tiles need a different, signed endpoint.
+     */
+    TENCENT(
+        label = "Tencent",
+        grid = GcjTmsGrid(),
+        layers = listOf(MapLayer.SATELLITE),
+    ) {
+        // Tiles are `sateTiles/{z}/{x>>4}/{y>>4}/{x}_{y}.jpg` in TMS order: x,y here are the
+        // ref from GcjTmsGrid.tile, whose y already counted from the south.
+        override fun url(x: Int, y: Int, zoom: Int, layer: MapLayer): String =
+            "https://p${shardOf(x, y)}.map.gtimg.com/sateTiles/$zoom/" +
+                "${x shr 4}/${y shr 4}/${x}_${y}.jpg"
     };
 
     /** The tile at (x, y) on [zoom] in [layer], addressed the way this source expects. */

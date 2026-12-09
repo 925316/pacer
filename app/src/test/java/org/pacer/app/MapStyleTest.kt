@@ -77,6 +77,16 @@ class MapStyleTest {
     }
 
     @Test
+    fun `tencent satellite is addressed in tms order on the sateTiles path`() {
+        // x,y passed to url() are the GcjTmsGrid ref (y already TMS-flipped);
+        // subfolders are x>>4, y>>4 and the file is x_y.jpg.
+        val u = MapStyle.TENCENT.url(215829, 162894, 18, MapLayer.SATELLITE)
+        assertTrue(u, u.startsWith("https://p"))
+        assertTrue(u, u.contains(".map.gtimg.com/sateTiles/18/13489/10180/215829_162894.jpg"))
+        assertEquals(listOf(MapLayer.SATELLITE), MapStyle.TENCENT.layers)
+    }
+
+    @Test
     fun `the stored style name is resolved case-insensitively and trimmed`() {
         assertEquals(MapStyle.AMAP, MapStyle.byName(" amap "))
         assertEquals(MapStyle.BAIDU, MapStyle.byName("Baidu"))
@@ -85,8 +95,7 @@ class MapStyleTest {
     }
 
     @Test
-    fun `every advertised layer has a working address`() {
-        // Guards the case where a layer is added to `layers` but the `when` in url()
+    fun `every advertised layer has a working address`() {        // Guards the case where a layer is added to `layers` but the `when` in url()
         // was not extended: the enum would offer a button that cannot fetch.
         for (style in MapStyle.entries) {
             for (layer in style.layers) {

@@ -205,6 +205,34 @@ class GcjEsriGrid(
 }
 
 /**
+ * Tencent satellite: Web Mercator geometry, GCJ-02 datum (so it matches AMap/高德), and a
+ * TMS vertical index that counts from the BOTTOM.
+ *
+ * Why this grid exists: Google satellite is the sharpest imagery, but it is unreachable from
+ * mainland networks, so a keyless client there is useless. Tencent serves high-resolution
+ * satellite imagery that IS reachable, keyless and with no referer, and being GCJ-aligned it
+ * drops onto the same plane as AMap - a waypoint picked here lands where 高德 shows it.
+ *
+ * The one quirk is its tile address: Tencent numbers rows from the south (TMS), so the vertical
+ * tile index is `2^zoom - 1 - xyzRow`. Its deep zoom also stops at z18; past that it answers
+ * with a placeholder, which is why [maxZoom] is 18 and not 19.
+ */
+class GcjTmsGrid(
+    override val minZoom: Int = 3,
+    override val maxZoom: Int = 18,
+) : GcjTileGrid(minZoom, maxZoom) {
+
+    override val name: String get() = "Tencent(GCJ)"
+
+    override fun tile(pixel: PixelPoint, zoom: Int): TileRef {
+        val base = super.tile(pixel, zoom) // GcjTileGrid -> screen-order index, inside offset
+        if (zoom < 0) return base
+        val tmsY = (1 shl zoom) - 1 - base.y
+        return TileRef(base.x, tmsY, base.insideX, base.insideY)
+    }
+}
+
+/**
  * Baidu's grid: BD-09 datum, and a projection that is NOT Web Mercator.
  *
  * WHY BAIDU NEEDS ITS OWN MATHS. Baidu cuts its tiles on a Mercator projection of the
