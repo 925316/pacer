@@ -428,6 +428,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        Skin.applyWindow(this)
 
         store = RouteStore(this)
         draft = store.load()
@@ -2348,12 +2349,14 @@ class MainActivity : Activity() {
     private fun runBar(): LinearLayout {
         val bar = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(6), dp(16), dp(6))
+            setBackgroundColor(Skin.SURFACE)
+            setPadding(dp(16), dp(8), dp(16), dp(8))
         }
         // Above the Start button: the state is about the run the button belongs to, and it is
         // GONE when there is nothing to say so the bar keeps its height while idle.
         runStateLine = TextView(this).apply {
             textSize = 13f
+            setTextColor(Skin.TEXT_MUTED)
             setPadding(dp(4), 0, dp(4), dp(6))
             visibility = View.GONE
         }
@@ -2367,6 +2370,10 @@ class MainActivity : Activity() {
             minWidth = 0
             minimumWidth = 0
             isAllCaps = false
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Skin.ON_ACCENT)
+            minimumHeight = dp(54)
+            background = Skin.rounded(this@MainActivity, Skin.ACCENT, 16)
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -2375,7 +2382,13 @@ class MainActivity : Activity() {
         }
         bar.addView(runButton)
 
-        val secondary = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val secondary = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(8) }
+        }
         pauseBtn = weightedButton(strings.pauseRoute, strings.pauseRoute) { toggleRoutePause() }
         secondary.addView(pauseBtn)
         secondary.addView(
@@ -2413,8 +2426,12 @@ class MainActivity : Activity() {
         minWidth = 0
         minimumWidth = 0
         isAllCaps = false
+        setTextColor(Skin.ACCENT_DARK)
+        minimumHeight = dp(46)
+        background = Skin.rounded(this@MainActivity, Skin.SURFACE_ALT, 12)
         setPadding(8, 0, 8, 0)
         layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            .apply { rightMargin = dp(6) }
         setOnClickListener { onClick() }
     }
 
@@ -2433,9 +2450,9 @@ class MainActivity : Activity() {
         const val REQUEST_PICK_FOLDER = 2002
 
         /** Tab strip colours: the selected page is marked by an underline, not by colour alone. */
-        val TAB_ACTIVE = 0xFF1A73E8.toInt()
-        val TAB_INACTIVE = 0xFF5F6368.toInt()
-        val TAB_DIVIDER = 0x14000000
+        val TAB_ACTIVE = Skin.TAB_ACTIVE
+        val TAB_INACTIVE = Skin.TAB_INACTIVE
+        val TAB_DIVIDER = Skin.TAB_DIVIDER
 
         /**
          * The floating strip. Solid, not translucent: it sits over running text, and a

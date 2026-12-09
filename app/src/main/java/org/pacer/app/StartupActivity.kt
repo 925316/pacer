@@ -2,6 +2,7 @@ package org.pacer.app
 
 import android.app.Activity
 import android.content.Intent
+import android.graphics.Typeface
 import android.os.Bundle
 import android.view.Gravity
 import android.widget.Button
@@ -32,6 +33,7 @@ class StartupActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        Skin.applyWindow(this)
         settings = AppSettings(this)
         strings = stringsFor(settings.language)
         // Asked before drawing, or the screen always claims "not connected".
@@ -66,12 +68,15 @@ class StartupActivity : Activity() {
     private fun render() {
         val root = LinearLayout(this)
         root.orientation = LinearLayout.VERTICAL
+        root.setBackgroundColor(Skin.BG)
         root.setPadding(48, 64, 48, 48)
 
         root.addView(
             TextView(this).apply {
                 text = "Pacer"
                 textSize = 32f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(Skin.ACCENT)
                 gravity = Gravity.CENTER
             },
         )
@@ -79,6 +84,7 @@ class StartupActivity : Activity() {
             TextView(this).apply {
                 text = strings.appTagline
                 textSize = 14f
+                setTextColor(Skin.TEXT_MUTED)
                 gravity = Gravity.CENTER
                 setPadding(0, 12, 0, 32)
             },
@@ -113,16 +119,30 @@ class StartupActivity : Activity() {
             Button(this).apply {
                 text = if (rootChecking) strings.checkingEnvironment else strings.checkEnvironment
                 isEnabled = !rootChecking
+                isAllCaps = false
+                textSize = 15f
+                setTextColor(Skin.TEXT)
+                minimumHeight = Skin.dp(this@StartupActivity, 50)
+                background = Skin.rounded(this@StartupActivity, Skin.SURFACE, 14, 1, Skin.BORDER)
                 setOnClickListener { startRootCheck() }
             },
         )
 
         // --- continue -------------------------------------------------------
-        val skip = CheckBox(this).apply { text = strings.dontShowAgain }
+        val skip = CheckBox(this).apply {
+            text = strings.dontShowAgain
+            Skin.tint(this)
+        }
         root.addView(skip)
         root.addView(
             Button(this).apply {
                 text = strings.continueLabel
+                isAllCaps = false
+                textSize = 16f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(Skin.ON_ACCENT)
+                minimumHeight = Skin.dp(this@StartupActivity, 52)
+                background = Skin.rounded(this@StartupActivity, Skin.ACCENT, 16)
                 setOnClickListener {
                     settings.skipStartup = skip.isChecked
                     openMain()
@@ -177,7 +197,10 @@ class StartupActivity : Activity() {
     private fun sectionOf(text: String): TextView =
         TextView(this).apply {
             this.text = text
-            textSize = 17f
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Skin.ACCENT_DARK)
+            letterSpacing = 0.03f
             setPadding(0, 24, 0, 8)
         }
 }

@@ -131,6 +131,7 @@ class MapActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        Skin.applyWindow(this)
         store = RouteStore(this)
         draft = store.load()
         settings = AppSettings(this)
@@ -143,6 +144,7 @@ class MapActivity : Activity() {
 
         val column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Skin.BG)
             setPadding(24, 16, 24, 16)
             // Edge-to-edge on API 35: the map would otherwise run under the status bar.
             fitsSystemWindows = true
@@ -775,9 +777,11 @@ class MapActivity : Activity() {
             text = label
             isAllCaps = false
             textSize = 15f
+            setTextColor(Skin.TEXT)
             // Comfortable touch target: the default buttons were fiddly to hit on a small
             // phone. 48 dp is the platform minimum for a target you tap without aiming.
             minimumHeight = dp(MIN_TOUCH_DP)
+            background = Skin.rounded(this@MapActivity, Skin.SURFACE, 12, 1, Skin.BORDER)
             setPadding(dp(12), dp(6), dp(12), dp(6))
             setOnClickListener { onClick() }
         }

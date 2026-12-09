@@ -66,58 +66,32 @@ class PlanEditor(
         gravity = Gravity.END
     }
 
-    /** The chevron in front of the summary: "v" folded, "^" open. */
-    private val chevron = TextView(activity).apply {
-        textSize = 16f
-        setPadding(0, 0, dp(4), 0)
-    }
-
     private val body = LinearLayout(activity).apply {
         orientation = LinearLayout.VERTICAL
         visibility = View.GONE
     }
 
-    /**
-     * The folded header: a real, tappable row with a chevron.
-     *
-     * A bold title and a right-aligned summary alone would read as a section label over the
-     * page rather than as the control that opens the plan - so the whole editor behind it
-     * would be easy to miss.
-     */
-    private val headerRow: LinearLayout = LinearLayout(activity).apply {
-        orientation = LinearLayout.HORIZONTAL
-        gravity = Gravity.CENTER_VERTICAL
-        setPadding(0, dp(7), 0, dp(7))
-        isClickable = true
-        isFocusable = true
-        addView(chevron)
-        addView(
-            TextView(activity).apply {
-                text = strings.intervalPlanSection
-                textSize = 16f
-                typeface = Typeface.DEFAULT_BOLD
-            },
-            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
-        )
-        addView(summary)
-    }
-
-    /**
-     * The gate that keeps the interval/pace editor out of the way: collapsed by default, the
-     * entire editor is one "advanced" row. Choosing a plan is a once-a-session action and its
-     * steppers are the tallest block on the page, so it lives here instead of on the run screen
-     * the user looks at every time.
-     */
+    /** The one chevron in front of the fold: ▸ closed, ▾ open. */
     private val advancedChevron = TextView(activity).apply {
         textSize = 16f
         setPadding(0, 0, dp(4), 0)
         text = "\u25b8"
     }
 
+    /**
+     * The single fold that gates the whole editor, labelled just "高级" (Advanced) and closed
+     * by default.
+     *
+     * It used to sit over a *second* fold also labelled "变速计划", so opening it revealed
+     * another bold section title repeating the same idea - two labels stacked for one control.
+     * Now the gate IS the fold: this row is the only heading, and [body] below it is the editor.
+     * Choosing a plan is a once-a-session action and its steppers are the tallest block on the
+     * page, so it stays folded away from the run screen the user looks at every time.
+     */
     private val advancedRow: LinearLayout = LinearLayout(activity).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
-        setPadding(0, dp(7), 0, dp(7))
+        setPadding(0, dp(10), 0, dp(10))
         isClickable = true
         isFocusable = true
         addView(advancedChevron)
@@ -129,28 +103,19 @@ class PlanEditor(
             },
             LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
         )
-    }
-
-    /** Everything the advanced gate hides: the old folded header and its body. */
-    private val section: LinearLayout = LinearLayout(activity).apply {
-        orientation = LinearLayout.VERTICAL
-        visibility = View.GONE
-        addView(headerRow)
-        addView(body)
+        addView(summary)
     }
 
     val view: LinearLayout = LinearLayout(activity).apply {
         orientation = LinearLayout.VERTICAL
         addView(advancedRow)
-        addView(section)
+        addView(body)
     }
 
     /** False while the draft would not run; the screen shows that instead of starting. */
     var isValid: Boolean = true
         private set
 
-    private var expanded = false
-    /** Whether the whole interval/pace editor is revealed behind the "advanced" gate. */
     private var advancedOpen = false
 
     init {
@@ -158,11 +123,10 @@ class PlanEditor(
         // steps, steady speed), and waiting for a stored plan left this block blank whenever
         // the config channel was not bound - which is most of the time, since it binds only
         // under the module.
-        headerRow.setOnClickListener { toggle() }
         advancedRow.setOnClickListener { setAdvanced(!advancedOpen) }
         buildBody()
+        setAdvanced(false)
         refresh()
-        setShow(false)
     }
 
     /** Static parts once; the dynamic ones are the only things a change has to redraw. */
@@ -283,18 +247,16 @@ class PlanEditor(
         body.addView(totals)
     }
 
-    /** Opens the advanced gate and the editor, so a start that needs a plan can show what is wrong. */
+    /** Opens the single "高级" fold and the editor, so a start that needs a plan can show what is wrong. */
     fun open() = setAdvanced(true)
 
-    /**
-     * Reveals or hides the whole editor. Opening also expands the steps body in one tap: the
-     * point of opening "advanced" is to edit the plan, not to look at a second fold.
-     */
+    /** Opens or closes the one fold; opening reveals the editor body directly (no second fold). */
     private fun setAdvanced(open: Boolean) {
         advancedOpen = open
-        section.visibility = if (open) View.VISIBLE else View.GONE
+        body.visibility = if (open) View.VISIBLE else View.GONE
         advancedChevron.text = if (open) "\u25be" else "\u25b8"
-        if (open) setShow(true)
+        summary.text = headerSummary()
+        advancedRow.contentDescription = if (open) strings.planCollapse else strings.planExpand
     }
 
     /**
@@ -320,21 +282,11 @@ class PlanEditor(
         refresh()
     }
 
-    private fun toggle() = setShow(!expanded)
 
-    private fun setShow(show: Boolean) {
-        expanded = show
-        body.visibility = if (show) View.VISIBLE else View.GONE
-        summary.text = headerSummary()
-        // The chevron is the only thing on the row that says it can be opened without
-        // reading the words, and it says which way it will go.
-        chevron.text = if (show) "\u25be" else "\u25b8"
-        headerRow.contentDescription = if (show) strings.planCollapse else strings.planExpand
-    }
 
     /** The folded label: what will run, without opening anything. */
     private fun headerSummary(): String {
-        if (expanded) return ""
+        if (advancedOpen) return ""
         if (!isValid) return strings.planInvalidShort
         return when (state.source) {
             PlanSource.PACE -> String.format(
