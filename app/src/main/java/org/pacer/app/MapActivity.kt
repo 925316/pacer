@@ -36,8 +36,8 @@ internal fun moveVerdict(owner: MotionOwner): MoveVerdict = when (owner) {
  * The operation page: a map, the waypoints placed on it, and the run's own controls.
  *
  * A route is made by dragging the map, tapping to append and dragging a handle to move one;
- * there is no coordinate field, no search box and no road routing, each of which needs a key
- * or a network dependency.
+ * a coordinate box jumps the map to a pasted point, but there is no place-name search or road
+ * routing, each of which needs a key or a network dependency.
  *
  * The live marker is derived from the same stored run the hook reads, not read back from the
  * module, so the map cannot drift from what the target app is told.
@@ -138,7 +138,7 @@ class MapActivity : Activity() {
         style = store.mapStyle() ?: MapStyle.DEFAULT
         // A stored layer that the stored source cannot draw (satellite on Baidu) falls back
         // to roads rather than putting the page on a layer it will never show.
-        layer = store.mapLayer()?.takeIf { style.supports(it) } ?: MapLayer.ROAD
+        layer = store.mapLayer()?.takeIf { style.supports(it) } ?: style.layers.first()
         PacerConfigClient.init()
 
         val column = LinearLayout(this).apply {
@@ -152,8 +152,8 @@ class MapActivity : Activity() {
         column.addView(buildTitleRow())
         column.addView(info)
 
-        // Basemaps are a row of buttons rather than a spinner: there are three, and a tap is
-        // faster than opening a list to pick one of three.
+        // Basemaps are a row of buttons rather than a spinner: there are four, and a tap is
+        // faster than opening a list to pick one.
         styleRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         column.addView(styleRow)
 
@@ -189,6 +189,30 @@ class MapActivity : Activity() {
         viewRow.addView(button(strings.fit) { fitRoute() })
         viewRow.addView(button(strings.centre) { centreOnSubject() })
         column.addView(viewRow)
+
+        // Jump straight to a place by pasting coordinates or a shared map link. Panning from
+        // the last point by hand to a specific track is the slowest part of picking a route;
+        // this centres the map on the spot first, so subsequent taps land where intended.
+        val jumpRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val jumpInput = android.widget.EditText(this).apply {
+            hint = strings.jumpHint
+            setSingleLine(true)
+            textSize = 14f
+        }
+        jumpRow.addView(
+            jumpInput,
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
+        )
+        jumpRow.addView(button(strings.jumpGo) {
+            val point = parseCoordinate(jumpInput.text.toString())
+            if (point == null) {
+                setNotice(strings.jumpBad)
+            } else {
+                map?.centerOn(point)
+                setNotice(String.format(Locale.US, strings.jumpOk, point.lat, point.lon))
+            }
+        })
+        column.addView(jumpRow)
 
         // Moving the subject is its own control, not a press-and-hold on the map. The map's
         // one tap already means "add a waypoint", so a second meaning for a held finger was
@@ -305,6 +329,28 @@ class MapActivity : Activity() {
         updateLayerButtons()
     }
 
+    /**
+     * Reads a "lat, lng" pair out of an arbitrary string (a coordinate, or a shared map link).
+     *
+     * Links carry the numbers in a field whose name differs by site, so rather than parse a
+     * URL grammar this pulls the first two decimal numbers and decides order by range: a value
+     * beyond +/-90 cannot be a latitude, so the pair is (lng, lat). Anything it cannot turn
+     * into a valid WGS-84 point returns null and the page says so, instead of jumping wrongly.
+     */
+    private fun parseCoordinate(input: String): GeoPoint? {
+        val m = Regex("(-?\\d{1,3}(?:\\.\\d+)?)\\s*[,，/ ]\\s*(-?\\d{1,3}(?:\\.\\d+)?)")
+            .find(input) ?: return null
+        var a = m.groupValues[1].toDoubleOrNull() ?: return null
+        var b = m.groupValues[2].toDoubleOrNull() ?: return null
+        if (kotlin.math.abs(a) > 90.0 && kotlin.math.abs(b) <= 90.0) {
+            val t = a
+            a = b
+            b = t
+        }
+        if (kotlin.math.abs(a) > 90.0 || kotlin.math.abs(b) > 180.0) return null
+        return GeoPoint(a, b)
+    }
+
     private fun buildStyleRow() {
         for (candidate in MapStyle.entries) {
             styleRow.addView(button(candidate.label) {
@@ -315,7 +361,7 @@ class MapActivity : Activity() {
                 // leaving a Satellite button lit over a road map.
                 val dropped = layer.takeIf { !style.supports(it) }
                 if (dropped != null) {
-                    layer = MapLayer.ROAD
+                    layer = style.layers.first()
                     store.saveMapLayer(layer)
                 }
                 buildLayerRow()

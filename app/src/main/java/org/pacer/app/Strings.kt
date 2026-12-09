@@ -335,6 +335,10 @@ interface Strings {
     val simulatingAtSpeed: String
     val repeatingSuffix: String
     val noTilesForLayer: String
+    val jumpHint: String
+    val jumpGo: String
+    val jumpBad: String
+    val jumpOk: String
     val simControlChannel: String
     val simControlText: String
     val lockRouteOwns: String
@@ -671,6 +675,10 @@ object EnglishStrings : Strings {
     override val simulatingAtSpeed = "Simulating %d waypoints at %.1f m/s%s."
     override val repeatingSuffix = ", repeating"
     override val noTilesForLayer = "%s has no %s tiles."
+    override val jumpHint = "Paste coordinates or a map link (lat, lng)"
+    override val jumpGo = "Go"
+    override val jumpBad = "Could not read a coordinate from that."
+    override val jumpOk = "Jumped to %.5f, %.5f."
     override val simControlChannel = "Simulation control"
     override val simControlText = "Speed and heading controls are on screen."
     override val lockRouteOwns = "Route run: speed and heading come from the route."
@@ -972,6 +980,10 @@ object ChineseStrings : Strings {
     override val simulatingAtSpeed = "正以 %.1f 米/秒模拟 %d 个路径点%s。"
     override val repeatingSuffix = "，循环"
     override val noTilesForLayer = "%s 没有 %s 图层。"
+    override val jumpHint = "粘贴坐标或地图链接（纬度, 经度）"
+    override val jumpGo = "定位"
+    override val jumpBad = "没能从这段文字里读出坐标。"
+    override val jumpOk = "已跳转到 %.5f, %.5f。"
     override val simControlChannel = "模拟控制"
     override val simControlText = "屏幕上有速度与方向控制。"
     override val lockRouteOwns = "路线模式：速度和方向由路线决定。"

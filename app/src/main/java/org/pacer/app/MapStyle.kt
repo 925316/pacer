@@ -112,6 +112,22 @@ enum class MapStyle(
             }
             return "https://mt${shardOf(x, y)}.google.com/vt/lyrs=$code&x=$x&y=$y&z=$zoom"
         }
+    },
+
+    /**
+     * Esri World Imagery: Web Mercator, WGS-84, keyless, and markedly higher resolution than
+     * AMap's satellite over most places - the practical way to see a running track up close
+     * with no API key. Imagery only: Esri's street and topo tiles answer a tokenless request
+     * with a fixed placeholder, so this source offers no road layer.
+     */
+    ESRI(
+        label = "Esri",
+        grid = WebMercatorGrid("Esri"),
+        layers = listOf(MapLayer.SATELLITE),
+    ) {
+        override fun url(x: Int, y: Int, zoom: Int, layer: MapLayer): String =
+            "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer" +
+                "/tile/$zoom/$y/$x"
     };
 
     /** The tile at (x, y) on [zoom] in [layer], addressed the way this source expects. */
