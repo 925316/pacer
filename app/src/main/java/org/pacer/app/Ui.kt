@@ -2,7 +2,6 @@ package org.pacer.app
 
 import android.app.Activity
 import android.graphics.Typeface
-import android.graphics.drawable.ColorDrawable
 import android.text.InputType
 import android.view.Gravity
 import android.view.View
@@ -23,35 +22,27 @@ import android.widget.TextView
 /** A screen title. */
 fun Activity.titleView(text: String): TextView = TextView(this).apply {
     this.text = text
-    textSize = 23f
+    textSize = 24f
     typeface = Typeface.DEFAULT_BOLD
     gravity = Gravity.CENTER
-    setTextColor(Skin.TEXT)
-    setPadding(0, Skin.dp(this@titleView, 4), 0, Skin.dp(this@titleView, 6))
 }
 
 /** Supporting text under a control; small, and never the only explanation of a control. */
 fun Activity.hint(text: String): TextView = TextView(this).apply {
     this.text = text
     textSize = 12f
-    setTextColor(Skin.TEXT_MUTED)
     setPadding(0, 4, 0, 12)
 }
 
 /** A group heading inside a scrollable page. */
 fun Activity.section(text: String): TextView = TextView(this).apply {
     this.text = text
-    textSize = 13f
+    textSize = 17f
     typeface = Typeface.DEFAULT_BOLD
-    setTextColor(Skin.ACCENT_DARK)
-    letterSpacing = 0.03f
-    setPadding(0, Skin.dp(this@section, 22), 0, Skin.dp(this@section, 7))
+    setPadding(0, 20, 0, 6)
 }
 
-fun Activity.radio(label: String): RadioButton = RadioButton(this).apply {
-    text = label
-    Skin.tint(this)
-}
+fun Activity.radio(label: String): RadioButton = RadioButton(this).apply { text = label }
 
 /**
  * A number with its name, unit and explanation all permanently visible.
@@ -87,15 +78,6 @@ fun Activity.numberRow(
         setText(initial)
         inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL or
             InputType.TYPE_NUMBER_FLAG_SIGNED
-        textSize = 16f
-        setTextColor(Skin.TEXT)
-        background = Skin.rounded(this@numberRow, Skin.SURFACE, 12, 1, Skin.BORDER)
-        setPadding(
-            Skin.dp(this@numberRow, 12),
-            Skin.dp(this@numberRow, 10),
-            Skin.dp(this@numberRow, 12),
-            Skin.dp(this@numberRow, 10),
-        )
         layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         setOnFocusChangeListener { _, focused ->
             if (!focused && text.isBlank()) setText(initial)
@@ -117,31 +99,16 @@ fun Activity.numberRow(
 
 fun Activity.action(label: String, onClick: () -> Unit): Button = Button(this).apply {
     text = label
-    isAllCaps = false
-    textSize = 15f
-    setTextColor(Skin.TEXT)
-    minimumHeight = Skin.dp(this@action, 50)
-    background = Skin.rounded(this@action, Skin.SURFACE, 14, 1, Skin.BORDER)
-    setPadding(
-        Skin.dp(this@action, 18),
-        Skin.dp(this@action, 12),
-        Skin.dp(this@action, 18),
-        Skin.dp(this@action, 12),
-    )
     setOnClickListener { onClick() }
 }
 
 /** A compact button for a row: inline editor steps, per-waypoint actions. */
 fun Activity.smallAction(label: String, onClick: () -> Unit): Button = Button(this).apply {
     text = label
-    isAllCaps = false
-    textSize = 13f
-    setTextColor(Skin.ACCENT_DARK)
+    textSize = 12f
     minWidth = 0
     minimumWidth = 0
-    minimumHeight = Skin.dp(this@smallAction, 38)
-    background = Skin.rounded(this@smallAction, Skin.SURFACE_ALT, 10)
-    setPadding(Skin.dp(this@smallAction, 8), 0, Skin.dp(this@smallAction, 8), 0)
+    setPadding(16, 0, 16, 0)
     layoutParams = LinearLayout.LayoutParams(
         LinearLayout.LayoutParams.WRAP_CONTENT,
         LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -164,7 +131,6 @@ fun Activity.option(
     val box = CheckBox(this).apply {
         text = label
         isChecked = checked
-        Skin.tint(this)
     }
     into.addView(box)
     into.addView(hint(explanation))
@@ -174,7 +140,6 @@ fun Activity.option(
 /** A vertical, padded page body inside a scroll view. */
 fun Activity.pageBody(): LinearLayout = LinearLayout(this).apply {
     orientation = LinearLayout.VERTICAL
-    setBackgroundColor(Skin.BG)
     // The bottom padding is generous because the last line of a page sits against the
     // start of the pinned control bar; without it the final row reads as cut off.
     setPadding(40, 32, 40, 96)

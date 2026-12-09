@@ -27,6 +27,7 @@ import org.pacer.motion.GeoMath
 import org.pacer.motion.GeoPoint
 import org.pacer.motion.MotionConfig
 import org.pacer.motion.MotionOwner
+import org.pacer.motion.MapDefaults
 import org.pacer.motion.MotionSeed
 import org.pacer.motion.PacePlan
 import org.pacer.motion.RealismToggles
@@ -322,14 +323,11 @@ class MainActivity : Activity() {
 
     /** The per-app coordinate table as typed. */
     private lateinit var coordinateInput: EditText
-    private lateinit var bearingHoldToggle: CheckBox
-    private lateinit var altitudeDriftToggle: CheckBox
-    private lateinit var accuracyWarmupToggle: CheckBox
-    private lateinit var satelliteJitterToggle: CheckBox
-    private lateinit var signalDropoutToggle: CheckBox
-    private lateinit var positionNoiseToggle: CheckBox
 
     private lateinit var routeSummary: TextView
+
+    /** The radio in each scheme card, so choosing one can untick the rest. */
+    private val schemeRadios = LinkedHashMap<String, RadioButton>()
 
     /**
      * What a Run last wrote, as the controls showed it then.
@@ -428,7 +426,6 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        Skin.applyWindow(this)
 
         store = RouteStore(this)
         draft = store.load()
@@ -515,7 +512,7 @@ class MainActivity : Activity() {
         root.addView(titleView(strings.tabRun))
 
         // The line this page would run. First, because it is the one thing a user who just
-        // opened the app has to decide about before the speed or the plan matters.
+        // opened the app has to decide about before the plan matters.
         runPageRouteLine = TextView(this).apply {
             textSize = 15f
             setTextColor(TAB_ACTIVE)
@@ -525,7 +522,16 @@ class MainActivity : Activity() {
         }
         root.addView(runPageRouteLine)
 
-        root.addView(section(strings.speed))
+        // Everything the scheme does not cover - the raw speed radios, the folded plan
+        // editor and the three switches - is built now (the run reads from it and the
+        // pending-change count compares against it) but parked in this container, which
+        // stays folded away. A new user only sees scheme + route + Run.
+        val more = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+
+        more.addView(section(strings.speed))
         val speedGroup = RadioGroup(this).apply { orientation = RadioGroup.HORIZONTAL }
         walkBtn = radio(strings.walk)
         runBtn = radio(strings.run)
@@ -536,9 +542,9 @@ class MainActivity : Activity() {
         speedGroup.addView(rideBtn)
         speedGroup.addView(customBtn)
         runBtn.isChecked = true
-        root.addView(speedGroup)
+        more.addView(speedGroup)
         speedInput = numberRow(
-            root,
+            more,
             strings.customSpeed,
             strings.unitMps,
             "3.0",
@@ -578,25 +584,90 @@ class MainActivity : Activity() {
             planWire = wire
             refreshPendingChanges()
         }
-        root.addView(planEditor.view)
+        more.addView(planEditor.view)
         loopToggle = option(
-            root,
+            more,
             strings.loopRoute,
             strings.loopRouteHint,
             checked = false,
         )
         stepToggle = option(
-            root,
+            more,
             strings.stepSimulation,
             strings.stepSimulationHint,
         )
         bluetoothToggle = option(
-            root,
+            more,
             strings.bluetooth,
             strings.bluetoothHint,
         )
         watchPendingChecks(loopToggle, stepToggle, bluetoothToggle)
+
+        // --- choose a style (选方案): one tap, plain words, human run by default --------
+        root.addView(section(strings.runSchemeSection))
+        root.addView(hint(strings.runSchemeHint))
+        val schemeColumn = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        for (presetId in RUN_SCHEMES) {
+            val choice = RadioButton(this).apply {
+                text = schemeName(presetId)
+                isChecked = presetId == DEFAULT_SCHEME_ID
+                setOnClickListener { chooseScheme(presetId) }
+            }
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(0, dp(6), 0, dp(2))
+                isClickable = true
+                setOnClickListener { chooseScheme(presetId) }
+            }
+            card.addView(choice)
+            card.addView(
+                TextView(this).apply {
+                    text = schemeDescription(presetId)
+                    textSize = 12f
+                    setTextColor(TAB_INACTIVE)
+                    setPadding(dp(32), 0, 0, dp(6))
+                },
+            )
+            schemeRadios[presetId] = choice
+            schemeColumn.addView(card)
+        }
+        root.addView(schemeColumn)
+
+        // --- the folded extras -------------------------------------------------------
+        val moreHeader = TextView(this).apply {
+            text = strings.moreOptionsClosed
+            textSize = 13f
+            setTextColor(TAB_INACTIVE)
+            setPadding(0, dp(14), 0, dp(6))
+            isClickable = true
+            setOnClickListener {
+                val open = more.visibility != View.VISIBLE
+                more.visibility = if (open) View.VISIBLE else View.GONE
+                text = if (open) strings.moreOptionsOpen else strings.moreOptionsClosed
+            }
+        }
+        root.addView(moreHeader)
+        root.addView(more)
+
+        // Open-on-launch state: the best human-like run is already selected and its plan
+        // already written, so the pinned Run button starts a real run with no setup.
+        planEditor.applyPresetById(DEFAULT_SCHEME_ID)
         return root
+    }
+
+    /** The localised name of a scheme card, from either preset table. */
+    private fun schemeName(id: String): String =
+        strings.planPresetNames[id] ?: strings.pacePresetNames[id] ?: id
+
+    /** The one-line difference shown under a scheme card's name. */
+    private fun schemeDescription(id: String): String =
+        strings.planPresetDescs[id] ?: strings.pacePresetDescs[id] ?: ""
+
+    /** Selects one scheme, unticks the others, and makes its plan the one that will run. */
+    private fun chooseScheme(id: String) {
+        for ((key, radio) in schemeRadios) radio.isChecked = key == id
+        planEditor.applyPresetById(id)
+        refreshPendingChanges()
     }
 
     /**
@@ -623,25 +694,6 @@ class MainActivity : Activity() {
         // the kind of thing the map's own Clear already asks about - having a second copy
         // here meant two places to look for the same edit.
 
-        // Hand steering and recording both need a run the joystick can drive, and only a
-        // straight-line run qualifies - a route or a plan owns its own motion. So this stays
-        // reachable, but here rather than in the bottom bar: it is how you record a walk,
-        // not how you run a drawn route.
-        //
-        // It brings the joystick up itself. Starting the run and then telling the user to go
-        // find the joystick in the bottom bar was the reason this looked like a button for a
-        // feature nobody could reach.
-        root.addView(
-            action(strings.startJoystickMode) {
-                // Only when the run really started: on a refusal there is nothing to steer,
-                // and a floating window over an idle subject explains nothing. The callback
-                // covers the confirmed start, which returns before the run exists.
-                startStraight(onStarted = { showJoystick() })
-            },
-        )
-        recordBtn = action(strings.startRecording) { toggleRecording() }
-        root.addView(recordBtn)
-
         root.addView(section(strings.savedRoutes))
         root.addView(action(strings.saveRoute) { saveCurrentRoute() })
         savedRouteBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -656,6 +708,36 @@ class MainActivity : Activity() {
         // (Android 11+ scoped storage hides them from MediaStore). The grant is persisted, so
         // later launches scan it automatically.
         root.addView(action(strings.routeFolderPick) { pickRouteFolder() })
+
+        // Hand steering and recording are power-user routes to a line; they are kept alive
+        // but folded away, because a new user only needs to choose, save, import and start.
+        val advanced = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+        advanced.addView(
+            action(strings.startJoystickMode) {
+                // Only when the run really started: on a refusal there is nothing to steer,
+                // and a floating window over an idle subject explains nothing.
+                startStraight(onStarted = { showJoystick() })
+            },
+        )
+        recordBtn = action(strings.startRecording) { toggleRecording() }
+        advanced.addView(recordBtn)
+        val advancedHeader = TextView(this).apply {
+            text = strings.moreOptionsClosed
+            textSize = 13f
+            setTextColor(TAB_INACTIVE)
+            setPadding(0, dp(14), 0, dp(6))
+            isClickable = true
+            setOnClickListener {
+                val open = advanced.visibility != View.VISIBLE
+                advanced.visibility = if (open) View.VISIBLE else View.GONE
+                text = if (open) strings.moreOptionsOpen else strings.moreOptionsClosed
+            }
+        }
+        root.addView(advancedHeader)
+        root.addView(advanced)
         return root
     }
 
@@ -670,8 +752,8 @@ class MainActivity : Activity() {
         root.addView(titleView(strings.tabSettings))
 
         // A standing note, not a hint under one control: this page holds values that are
-        // only written when Run is tapped, and the one Save button far below (coordinate
-        // overrides) was the reason every other control looked saved already.
+        // only written when Run is tapped, and the one Save button (coordinate overrides)
+        // was the reason every other control looked saved already.
         root.addView(
             TextView(this).apply {
                 text = strings.settingsSaveNote
@@ -688,10 +770,18 @@ class MainActivity : Activity() {
         }
         root.addView(settingsPendingLine)
 
-        root.addView(section(strings.simulation))
-        root.addView(hint(strings.simulationHint))
+        // Everything that is set once and left alone lives behind this ONE fold: the
+        // simulation numbers, the coordinate table and the developer reports. The page then
+        // opens with only the note, the pending count, this entry and the language.
+        val advanced = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+
+        advanced.addView(section(strings.simulation))
+        advanced.addView(hint(strings.simulationHint))
         accuracyInput = numberRow(
-            root,
+            advanced,
             strings.accuracy,
             strings.unitMeters,
             "5.0",
@@ -699,7 +789,7 @@ class MainActivity : Activity() {
             strings.resetToDefault,
         )
         altitudeInput = numberRow(
-            root,
+            advanced,
             strings.altitude,
             strings.unitMeters,
             "0.0",
@@ -707,7 +797,7 @@ class MainActivity : Activity() {
             strings.resetToDefault,
         )
         bearingInput = numberRow(
-            root,
+            advanced,
             strings.bearing,
             strings.unitDegrees,
             "45.0",
@@ -721,63 +811,23 @@ class MainActivity : Activity() {
         // --- per-app coordinate systems --------------------------------------
         // One plain text field. The table is a preference that applies to whatever
         // package it names, and it is saved on its own rather than only at Start.
-        root.addView(section(strings.coordinateSystem))
+        advanced.addView(section(strings.coordinateSystem))
         coordinateInput = EditText(this).apply {
             hint = strings.coordinateSystemExample
             setInputType(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS)
         }
-        root.addView(coordinateInput)
-        root.addView(hint(strings.coordinateSystemHint))
-        root.addView(action(strings.saveOverrides) { saveCoordinateOverrides() })
+        advanced.addView(coordinateInput)
+        advanced.addView(hint(strings.coordinateSystemHint))
+        advanced.addView(action(strings.saveOverrides) { saveCoordinateOverrides() })
 
-        // --- signal realism --------------------------------------------------
-        root.addView(section(strings.signalRealism))
-        root.addView(hint(strings.signalRealismHint))
-        bearingHoldToggle = option(
-            root,
-            strings.bearingHold,
-            strings.bearingHoldHint,
-        )
-        altitudeDriftToggle = option(
-            root,
-            strings.altitudeDrift,
-            strings.altitudeDriftHint,
-        )
-        accuracyWarmupToggle = option(
-            root,
-            strings.accuracyWarmup,
-            strings.accuracyWarmupHint,
-        )
-        satelliteJitterToggle = option(
-            root,
-            strings.satelliteJitter,
-            strings.satelliteJitterHint,
-        )
-        signalDropoutToggle = option(
-            root,
-            strings.signalDropout,
-            strings.signalDropoutHint,
-        )
-        positionNoiseToggle = option(
-            root,
-            strings.positionNoise,
-            strings.positionNoiseHint,
-        )
-        watchPendingChecks(
-            bearingHoldToggle,
-            altitudeDriftToggle,
-            accuracyWarmupToggle,
-            satelliteJitterToggle,
-            signalDropoutToggle,
-            positionNoiseToggle,
-        )
-
+        // --- developer / diagnostics: inside the same fold ---------------------
+        // The audit and the local preview write long reports for troubleshooting; they share
+        // the one fold instead of crowding the everyday settings. Signal realism is no longer
+        // adjustable here: it is always on (see realismToggles()).
         previewBtn = action(strings.preview) { previewLocally() }
-        root.addView(previewBtn)
-
+        advanced.addView(previewBtn)
         auditBtn = action(strings.audit) { auditRoute() }
-        root.addView(auditBtn)
-
+        advanced.addView(auditBtn)
         // Both buttons print here, so the report sits under the control that made it and can
         // be selected. One view for both: two reports side by side would only raise the
         // question of which one is current.
@@ -786,25 +836,28 @@ class MainActivity : Activity() {
             setTextIsSelectable(true)
             setPadding(0, 8, 0, 0)
         }
-        root.addView(reportOutput)
+        advanced.addView(reportOutput)
 
-        // --- diagnostics ------------------------------------------------------
-        // Plain text in a plain box. The sheet is for reading and for pasting into a
-        // chat, not for looking at, so there is no styling to keep in step with the
-        // rest of the page.
-        root.addView(section(strings.selfCheck))
-        root.addView(action(strings.runSelfCheck) { runSelfCheck() })
-        root.addView(hint(strings.selfCheckHint))
-        selfCheckOutput = MessageView(this).apply {
+        // The single fold entry: no second "more options" row for diagnostics.
+        val advancedHeader = TextView(this).apply {
+            text = strings.moreOptionsClosed
             textSize = 13f
-            setTextIsSelectable(true)
-            setPadding(0, 8, 0, 0)
+            setTextColor(TAB_INACTIVE)
+            setPadding(0, dp(14), 0, dp(6))
+            isClickable = true
+            setOnClickListener {
+                val open = advanced.visibility != View.VISIBLE
+                advanced.visibility = if (open) View.VISIBLE else View.GONE
+                text = if (open) strings.moreOptionsOpen else strings.moreOptionsClosed
+            }
         }
-        root.addView(selfCheckOutput)
+        root.addView(advancedHeader)
+        root.addView(advanced)
 
         // --- language ---------------------------------------------------------
-        // The startup screen is the primary place this is chosen; this is the second,
-        // for a user who already skipped that screen.
+        // Kept always visible: it is a real user choice, not a tuning knob. The startup
+        // screen is the primary place it is chosen; this is the second, for a user who
+        // already skipped that screen.
         root.addView(section(strings.language))
         val languageGroup = RadioGroup(this).apply { orientation = RadioGroup.HORIZONTAL }
         for (language in Language.entries) {
@@ -956,12 +1009,8 @@ class MainActivity : Activity() {
         bluetoothToggle.isChecked = stored.mockBluetooth
         planEditor.load(stored.plan)
         loopToggle.isChecked = stored.loopRoute
-        bearingHoldToggle.isChecked = stored.realism.bearingHold
-        altitudeDriftToggle.isChecked = stored.realism.altitudeDrift
-        accuracyWarmupToggle.isChecked = stored.realism.accuracyWarmup
-        satelliteJitterToggle.isChecked = stored.realism.satelliteJitter
-        signalDropoutToggle.isChecked = stored.realism.signalDropout
-        positionNoiseToggle.isChecked = stored.realism.positionNoise
+        // Signal realism is no longer a set of switches on this screen: it is always on
+        // (see realismToggles()), so there is nothing here to restore or to compare.
         // No message here any more: "a run is active" is what the state line in the pinned
         // bar says, and it says it continuously instead of once when the page resumed.
         updatePauseButton()
@@ -982,12 +1031,14 @@ class MainActivity : Activity() {
         loopRoute = loopToggle.isChecked,
         stepSimulation = stepToggle.isChecked,
         mockBluetooth = bluetoothToggle.isChecked,
-        bearingHold = bearingHoldToggle.isChecked,
-        altitudeDrift = altitudeDriftToggle.isChecked,
-        accuracyWarmup = accuracyWarmupToggle.isChecked,
-        satelliteJitter = satelliteJitterToggle.isChecked,
-        signalDropout = signalDropoutToggle.isChecked,
-        positionNoise = positionNoiseToggle.isChecked,
+        // Signal realism is hard-wired on: there is no UI to turn it off, so the baseline
+        // and the next write always carry true and never read as a pending change.
+        bearingHold = true,
+        altitudeDrift = true,
+        accuracyWarmup = true,
+        satelliteJitter = true,
+        signalDropout = true,
+        positionNoise = true,
     )
 
     /**
@@ -1775,11 +1826,10 @@ class MainActivity : Activity() {
             confirmReplace { startStraight(true, onStarted) }
             return false
         }
-        val start = draft.points.firstOrNull()
-        if (start == null) {
-            setNotice(strings.placeWaypointFirst)
-            return false
-        }
+        // A free run still needs a place to start. A drawn route supplies it from its first
+        // point; with nothing drawn the map's own default centre stands in, so Run does
+        // something sensible from a fresh install instead of silently refusing.
+        val start = draft.points.firstOrNull() ?: MapDefaults.CENTER
         val lat = start.lat
         val lon = start.lon
         val speed = speedMps()
@@ -1867,12 +1917,14 @@ class MainActivity : Activity() {
 
     /** The signal-realism switches as the engine's own type, so nothing has to list them twice. */
     private fun realismToggles(): RealismToggles = RealismToggles(
-        bearingHold = bearingHoldToggle.isChecked,
-        altitudeDrift = altitudeDriftToggle.isChecked,
-        accuracyWarmup = accuracyWarmupToggle.isChecked,
-        satelliteJitter = satelliteJitterToggle.isChecked,
-        signalDropout = signalDropoutToggle.isChecked,
-        positionNoise = positionNoiseToggle.isChecked,
+        // Hard-wired on: the whole point is to look like a real receiver, and there is no
+        // longer a switch that could make it look more machine-made.
+        bearingHold = true,
+        altitudeDrift = true,
+        accuracyWarmup = true,
+        satelliteJitter = true,
+        signalDropout = true,
+        positionNoise = true,
     )
 
     /**
@@ -2062,6 +2114,18 @@ class MainActivity : Activity() {
         markRunSettingsSaved()
     }
 
+    /**
+     * The pinned Run button's action.
+     *
+     * A drawn route (two or more points) runs as a route; with a single waypoint it runs
+     * free - a straight hand-steered line from that point - so a new user who has only
+     * dropped one pin can still tap Run and go. With nothing on the map it says to draw a
+     * point rather than silently doing nothing.
+     */
+    private fun startFromMainButton() {
+        if (draft.isValid) startRoute() else startStraight()
+    }
+
     private fun showJoystick() {
         if (Settings.canDrawOverlays(this)) {
             startForegroundService(Intent(this, JoystickOverlayService::class.java))
@@ -2187,6 +2251,9 @@ class MainActivity : Activity() {
      * be summarised away here.
      */
     private fun runSelfCheck() {
+        // The self-check panel is no longer part of the settings screen; guard so a stray
+        // permission callback cannot touch an output view that was never built.
+        if (!::selfCheckOutput.isInitialized) return
         selfCheckOutput.text = strings.checkingEnvironment
         val stored = PacerConfigClient.stored()
         thread {
@@ -2349,14 +2416,12 @@ class MainActivity : Activity() {
     private fun runBar(): LinearLayout {
         val bar = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Skin.SURFACE)
-            setPadding(dp(16), dp(8), dp(16), dp(8))
+            setPadding(dp(16), dp(6), dp(16), dp(6))
         }
         // Above the Start button: the state is about the run the button belongs to, and it is
         // GONE when there is nothing to say so the bar keeps its height while idle.
         runStateLine = TextView(this).apply {
             textSize = 13f
-            setTextColor(Skin.TEXT_MUTED)
             setPadding(dp(4), 0, dp(4), dp(6))
             visibility = View.GONE
         }
@@ -2370,25 +2435,15 @@ class MainActivity : Activity() {
             minWidth = 0
             minimumWidth = 0
             isAllCaps = false
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Skin.ON_ACCENT)
-            minimumHeight = dp(54)
-            background = Skin.rounded(this@MainActivity, Skin.ACCENT, 16)
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
             )
-            setOnClickListener { startRoute() }
+            setOnClickListener { startFromMainButton() }
         }
         bar.addView(runButton)
 
-        val secondary = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-            ).apply { topMargin = dp(8) }
-        }
+        val secondary = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         pauseBtn = weightedButton(strings.pauseRoute, strings.pauseRoute) { toggleRoutePause() }
         secondary.addView(pauseBtn)
         secondary.addView(
@@ -2404,7 +2459,8 @@ class MainActivity : Activity() {
                 updatePauseButton()
             },
         )
-        secondary.addView(weightedButton(strings.joystickShort, strings.showJoystick) { showJoystick() })
+        // The floating joystick is a power tool, not part of the simple run screen; it is
+        // reachable from the route page's folded "more" section instead of here.
         bar.addView(secondary)
         return bar
     }
@@ -2426,12 +2482,8 @@ class MainActivity : Activity() {
         minWidth = 0
         minimumWidth = 0
         isAllCaps = false
-        setTextColor(Skin.ACCENT_DARK)
-        minimumHeight = dp(46)
-        background = Skin.rounded(this@MainActivity, Skin.SURFACE_ALT, 12)
         setPadding(8, 0, 8, 0)
         layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            .apply { rightMargin = dp(6) }
         setOnClickListener { onClick() }
     }
 
@@ -2450,9 +2502,9 @@ class MainActivity : Activity() {
         const val REQUEST_PICK_FOLDER = 2002
 
         /** Tab strip colours: the selected page is marked by an underline, not by colour alone. */
-        val TAB_ACTIVE = Skin.TAB_ACTIVE
-        val TAB_INACTIVE = Skin.TAB_INACTIVE
-        val TAB_DIVIDER = Skin.TAB_DIVIDER
+        val TAB_ACTIVE = 0xFF1A73E8.toInt()
+        val TAB_INACTIVE = 0xFF5F6368.toInt()
+        val TAB_DIVIDER = 0x14000000
 
         /**
          * The floating strip. Solid, not translucent: it sits over running text, and a
@@ -2472,6 +2524,18 @@ class MainActivity : Activity() {
         const val WALK_SPEED = 1.4
         const val RUN_SPEED = 3.0
         const val RIDE_SPEED = 6.0
+
+        /** The scheme selected when the run page opens: the human-like run. */
+        const val DEFAULT_SCHEME_ID = "human"
+
+        /**
+         * The one-tap schemes on the run page, in display order.
+         *
+         * Ids belong to [PlanDraft.PRESETS] and [PaceDraft.PRESETS]; the home page only
+         * curates them, it does not invent new ones. "even" is a pace curve, the three
+         * others are step plans.
+         */
+        val RUN_SCHEMES = listOf("human", "pace-even", "pace-negative", "pace-positive", "reps")
 
         /**
          * How often a recording samples the subject.

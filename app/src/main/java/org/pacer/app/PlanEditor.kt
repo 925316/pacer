@@ -282,6 +282,26 @@ class PlanEditor(
         refresh()
     }
 
+    /**
+     * Adopts the preset with [id], whether it is a step plan or a pace curve.
+     *
+     * The home screen's one-tap scheme cards carry only a preset id, so they cannot know
+     * which of the two preset tables a card belongs to. Looking it up here keeps that
+     * knowledge in one place and lets a future preset be added without touching the page.
+     * Returns false for an unknown id so a stale card is a no-op rather than a crash.
+     */
+    fun applyPresetById(id: String): Boolean {
+        PlanDraft.PRESETS.firstOrNull { it.id == id }?.let {
+            applyPreset(it)
+            return true
+        }
+        PaceDraft.PRESETS.firstOrNull { it.id == id }?.let {
+            applyPacePreset(it)
+            return true
+        }
+        return false
+    }
+
 
 
     /** The folded label: what will run, without opening anything. */

@@ -176,6 +176,9 @@ interface Strings {
     val pacePresets: String
     val pacePresetNames: Map<String, String>
 
+    /** One plain-language line per pace preset, keyed by [PaceDraft.Preset.id], for the home cards. */
+    val pacePresetDescs: Map<String, String>
+
     /** The floating strip's dismiss button, which only a failure shows. */
     val dismissNotice: String
 
@@ -366,6 +369,12 @@ interface Strings {
     val planRepeats: String
     val planForever: String
     val planPresets: String
+
+    /** The run page's one-tap scheme chooser, plus the fold that hides low-level controls. */
+    val runSchemeSection: String
+    val runSchemeHint: String
+    val moreOptionsClosed: String
+    val moreOptionsOpen: String
     val planInvalid: String
     val planNone: String
     val planSummary: String
@@ -373,6 +382,9 @@ interface Strings {
 
     /** Button labels for the presets, keyed by [PlanDraft.Preset.id]. */
     val planPresetNames: Map<String, String>
+
+    /** One plain-language line per step preset, keyed by [PlanDraft.Preset.id], for the home cards. */
+    val planPresetDescs: Map<String, String>
     val planTotals: String
     val planTotalsForever: String
 }
@@ -491,7 +503,7 @@ object EnglishStrings : Strings {
     override val resumeRoute = "Resume route"
     override val stopSimulation = "Stop simulation"
     override val showJoystick = "Show floating joystick"
-    override val startRouteShort = "Run"
+    override val startRouteShort = "Start run"
     override val stopShort = "Stop"
     override val joystickShort = "Joystick"
     override val preview = "Preview engine locally (no hooks)"
@@ -534,6 +546,12 @@ object EnglishStrings : Strings {
         "pace-negative" to "Negative",
         "pace-positive" to "Positive",
         "pace-5k" to "5 km even",
+    )
+    override val pacePresetDescs = mapOf(
+        "pace-even" to "Even pace, simplest",
+        "pace-negative" to "Negative split, faster later",
+        "pace-positive" to "Positive split, slower later",
+        "pace-5k" to "Flat 5 km: one steady pace the whole way",
     )
     override val dismissNotice = "OK"
     override val overridesCleared = "Coordinate overrides cleared; AUTO applies."
@@ -714,6 +732,10 @@ object EnglishStrings : Strings {
     override val planRepeats = "Repeat"
     override val planForever = "forever"
     override val planPresets = "Start from a step preset"
+    override val runSchemeSection = "Running style"
+    override val runSchemeHint = "Pick one and run; the human run is the default."
+    override val moreOptionsClosed = "More options \u25b8"
+    override val moreOptionsOpen = "Hide \u25be"
     override val planInvalid = "This plan does not run: every step needs a speed above zero."
     override val planNone = "steady speed"
     override val planSummary = "%d steps x%s"
@@ -724,6 +746,13 @@ object EnglishStrings : Strings {
         "reps" to "400m reps",
         "fartlek" to "Fartlek",
         "negative" to "Negative",
+    )
+    override val planPresetDescs = mapOf(
+        "human" to "Human run: warm up, settle, fade later \u2014 most lifelike",
+        "official" to "Official example: the test's standard interval pattern",
+        "reps" to "Intervals: fast and slow alternating, trains speed",
+        "fartlek" to "Fartlek: free-form speed play, surge and ease",
+        "negative" to "Negative split: each step a little faster than the last",
     )
     override val planTotals = "One pass %.0f s / %.0f m, total %.0f min / %.2f km"
     override val planTotalsForever = "One pass %.0f s / %.0f m, repeating for the whole route"
@@ -827,7 +856,7 @@ object ChineseStrings : Strings {
     override val resumeRoute = "继续路线"
     override val stopSimulation = "停止模拟"
     override val showJoystick = "显示悬浮摇杆"
-    override val startRouteShort = "运行"
+    override val startRouteShort = "开始跑步"
     override val stopShort = "停止"
     override val joystickShort = "摇杆"
     override val preview = "本地预览引擎（不经过 hook）"
@@ -866,6 +895,12 @@ object ChineseStrings : Strings {
         "pace-negative" to "前慢后快",
         "pace-positive" to "前快后慢",
         "pace-5k" to "5 公里匀速",
+    )
+    override val pacePresetDescs = mapOf(
+        "pace-even" to "全程同一配速，最简单",
+        "pace-negative" to "后程越跑越快",
+        "pace-positive" to "开局快、后程渐慢",
+        "pace-5k" to "5 公里全程匀速",
     )
     override val dismissNotice = "知道了"
     override val overridesCleared = "坐标系覆盖已清空，改为 AUTO。"
@@ -1023,6 +1058,10 @@ object ChineseStrings : Strings {
     override val planRepeats = "重复"
     override val planForever = "无限"
     override val planPresets = "从步骤预设开始"
+    override val runSchemeSection = "跑步方案"
+    override val runSchemeHint = "选一个就能跑，默认拟人跑，最像真人。"
+    override val moreOptionsClosed = "更多选项 \u25b8"
+    override val moreOptionsOpen = "收起 \u25be"
     override val planInvalid = "这个计划跑不了：每一步的速度都必须大于零。"
     override val planNone = "匀速"
     override val planSummary = "%d 步 x%s"
@@ -1033,6 +1072,13 @@ object ChineseStrings : Strings {
         "reps" to "400 米间歇",
         "fartlek" to "法特莱克",
         "negative" to "负分割",
+    )
+    override val planPresetDescs = mapOf(
+        "human" to "先热身再稳定、后程略掉速，最像真人",
+        "official" to "官方示例：考试常用的标准变速节奏",
+        "reps" to "快慢交替，练速度",
+        "fartlek" to "法特莱克：自由变速，忽快忽慢",
+        "negative" to "负分割：后程越来越快",
     )
     override val planTotals = "单轮 %.0f 秒 / %.0f 米，合计 %.0f 分钟 / %.2f 公里"
     override val planTotalsForever = "单轮 %.0f 秒 / %.0f 米，之后按整条路线无限重复"
