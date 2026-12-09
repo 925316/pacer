@@ -273,6 +273,19 @@ object PacerConfigClient {
     }
 
     /**
+     * Writes the built-in offline remote config (the cloud config's offline equivalent) on its
+     * own, without starting or stopping a run. The hook side parses it through
+     * [org.pacer.motion.RemoteConfig] to drive sensor rate/noise, the GNSS first-frame grace
+     * window and the accuracy band. Blank clears it back to the built-in defaults.
+     */
+    fun saveRemoteConfig(json: String): Boolean {
+        val p = prefs ?: return false
+        p.edit().putString("remote_json", json).apply()
+        Log.i(TAG, "remote config: ${if (json.isBlank()) "default" else "custom"}")
+        return true
+    }
+
+    /**
      * Ends the run.
      *
      * @return false when the config channel is not bound, in which case NOTHING was
