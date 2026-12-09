@@ -187,6 +187,7 @@ class SensorWaveGenerator(
         samples: List<SpeedSample>,
         sampleHz: Int = 25,
         baseTimeNanos: Long = 0L,
+        texture: GaitTexture? = null,
     ): Pair<List<AccelSample>, List<StepEvent>> {
         require(sampleHz in 10..200) { "sampleHz out of range" }
         if (samples.isEmpty()) return emptyList<AccelSample>() to emptyList<StepEvent>()
@@ -204,9 +205,11 @@ class SensorWaveGenerator(
             // The generator's own stream, so the same seed produces the same samples:
             // cadence jitter drawn from the process-wide Random made this function
             // non-reproducible despite taking a seed.
-            val cadence = StrideLinker.cadenceForSpeed(speed, rng = rng)
+            val cadence = StrideLinker.cadenceForSpeed(speed, rng = rng) *
+                (texture?.cadenceFactorAt(t) ?: 1.0)
             // Phase accumulates so cadence changes do not jump the waveform.
-            val (ax, ay, az) = axes(phase, rng, zAmplitude, yAmplitude, jitter, intensityFromSpeed(speed))
+            val intensity = intensityFromSpeed(speed) * (texture?.intensityAt(t) ?: 1.0)
+            val (ax, ay, az) = axes(phase, rng, zAmplitude, yAmplitude, jitter, intensity)
             val tNanos = baseTimeNanos + (t * 1e9).toLong()
             acc += AccelSample(tNanos, ax, ay, az)
 
@@ -252,6 +255,7 @@ class SensorWaveGenerator(
         private val zAmplitude: Double = Z_AMPLITUDE,
         private val yAmplitude: Double = Y_AMPLITUDE,
         private val jitter: Double = JITTER,
+        private val texture: GaitTexture? = null,
     ) {
         private val rng = Random(seed)
         private var phase = 0.0
@@ -262,12 +266,15 @@ class SensorWaveGenerator(
          * since the previous call. The first call only anchors the clock.
          */
         fun at(nowMillis: Long, cadenceSpm: Double): Triple<Double, Double, Double> {
+            val tSec = nowMillis / 1000.0
+            val cadence = cadenceSpm * (texture?.cadenceFactorAt(tSec) ?: 1.0)
             if (lastMillis != 0L) {
                 val dtSec = ((nowMillis - lastMillis).coerceAtLeast(0L)) / 1000.0
-                phase += 2 * PI * (cadenceSpm / 60.0) * dtSec
+                phase += 2 * PI * (cadence / 60.0) * dtSec
             }
             lastMillis = nowMillis
-            return axes(phase, rng, zAmplitude, yAmplitude, jitter, intensityFromCadence(cadenceSpm))
+            val intensity = intensityFromCadence(cadenceSpm) * (texture?.intensityAt(tSec) ?: 1.0)
+            return axes(phase, rng, zAmplitude, yAmplitude, jitter, intensity)
         }
 
         /**
@@ -276,14 +283,20 @@ class SensorWaveGenerator(
          * accumulated [phase] and can be read on their own event cadence.
          */
         fun gyroAt(nowMillis: Long, cadenceSpm: Double): Triple<Double, Double, Double> {
-            val p = 2 * PI * (cadenceSpm / 60.0) * (nowMillis / 1000.0)
-            return gyroAxes(p, rng, intensity = intensityFromCadence(cadenceSpm))
+            val tSec = nowMillis / 1000.0
+            val cadence = cadenceSpm * (texture?.cadenceFactorAt(tSec) ?: 1.0)
+            val p = 2 * PI * (cadence / 60.0) * tSec
+            val intensity = intensityFromCadence(cadenceSpm) * (texture?.intensityAt(tSec) ?: 1.0)
+            return gyroAxes(p, rng, intensity = intensity)
         }
 
         /** Rotation-vector quaternion at [nowMillis]; same stateless phase as [gyroAt]. */
         fun rotationAt(nowMillis: Long, cadenceSpm: Double): FloatArray {
-            val p = 2 * PI * (cadenceSpm / 60.0) * (nowMillis / 1000.0)
-            return rotationVector(p, intensityFromCadence(cadenceSpm))
+            val tSec = nowMillis / 1000.0
+            val cadence = cadenceSpm * (texture?.cadenceFactorAt(tSec) ?: 1.0)
+            val p = 2 * PI * (cadence / 60.0) * tSec
+            val intensity = intensityFromCadence(cadenceSpm) * (texture?.intensityAt(tSec) ?: 1.0)
+            return rotationVector(p, intensity)
         }
     }
 }

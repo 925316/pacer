@@ -619,7 +619,7 @@ object SensorStepHooker {
      * config: a reproducible waveform would be a fingerprint of the module, which is
      * the same reason the coordinates carry noise.
      */
-    private val wave = SensorWaveGenerator.Live()
+    private val wave = SensorWaveGenerator.Live(texture = org.pacer.motion.GaitTexture())
 
     private fun mockSensor(type: Int, classLoader: ClassLoader): Sensor? {
         when (type) {
