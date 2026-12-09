@@ -8,35 +8,53 @@ import android.provider.MediaStore
 import org.pacer.motion.GeoPoint
 import org.pacer.motion.RouteJson
 import java.io.File
+import java.util.concurrent.TimeUnit
 
 /**
  * Reads route files back from the shared Download/Pacer folder.
  *
  * [RouteExport] writes routes out so they can be backed up or moved, but until now there was
- * no way back: the app's saved list lived only in its private preferences, so a route the user
- * exported (or copied in by hand) never reappeared after a reinstall or on another device -
- * "save it and it never scans my history". This is the missing read side.
+ * no way back: the saved list lived only in private preferences, so an exported (or copied-in)
+ * route never reappeared after a reinstall or on another device.
  *
- * It returns plain `name -> points` pairs; the merge/dedupe decision lives in the core
- * ([org.pacer.motion.SavedRoutes.importAll]) so it can be tested without a device. Reading is
- * best-effort: any permission or IO problem yields an empty list rather than a crash.
+ * The hard part is Android 11+ scoped storage: a normal MediaStore query only sees files the
+ * app itself wrote. A route the user drops into the folder from a file manager is owned by a
+ * *different* app, so MediaStore alone misses it - which is exactly why a manually placed
+ * `main.json` "wouldn't scan". So we read three ways and take whichever works:
+ *
+ *   1. MediaStore Downloads (what this app exported itself);
+ *   2. a direct [File] listing (works on older Android, or when all-files access is held);
+ *   3. a root `su` listing + read (this device is rooted - the app already shells `su` for
+ *      its root check - so this reliably sees files placed by any app).
+ *
+ * Merge/dedupe is by name in the core ([org.pacer.motion.SavedRoutes.importAll]) so it stays
+ * testable; this object only does IO. Every path is best-effort: any failure yields whatever
+ * the other paths found, never a crash.
  */
 object RouteLibrary {
 
     data class Found(val name: String, val points: List<GeoPoint>)
 
-    fun scan(context: Context): List<Found> = try {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) scanMediaStore(context) else scanLegacy()
-    } catch (_: Throwable) {
-        emptyList()
+    fun scan(context: Context): List<Found> {
+        val byName = LinkedHashMap<String, List<GeoPoint>>()
+        fun absorb(list: List<Found>) {
+            for (found in list) {
+                if (found.points.size >= 2) byName.putIfAbsent(found.name, found.points)
+            }
+        }
+        absorb(runCatching { scanMediaStore(context) }.getOrDefault(emptyList()))
+        absorb(runCatching { scanDirectFiles() }.getOrDefault(emptyList()))
+        absorb(runCatching { scanRootShell() }.getOrDefault(emptyList()))
+        return byName.map { Found(it.key, it.value) }
     }
 
-    /** API 29+: ask the Downloads collection for our folder and read each JSON entry. */
+    // --- 1. MediaStore (this app's own exported files) -------------------------------
+
     private fun scanMediaStore(context: Context): List<Found> {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return emptyList()
         val resolver = context.contentResolver
         val collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
         val projection = arrayOf(MediaStore.Downloads._ID, MediaStore.Downloads.DISPLAY_NAME)
-        // A LIKE on the folder, not the exact path: MediaStore stores "Download/Pacer/".
         val selection = "${MediaStore.Downloads.RELATIVE_PATH} LIKE ?"
         val args = arrayOf("%${RouteExport.FOLDER}%")
         val out = ArrayList<Found>()
@@ -51,29 +69,72 @@ object RouteLibrary {
                 val text = runCatching {
                     resolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
                 }.getOrNull() ?: continue
-                val points = RouteJson.decodeOrNull(text) ?: continue
-                val name = fileName.substringBeforeLast('.')
-                if (points.size >= 2 && seen.add(name)) out.add(Found(name, points))
+                addParsed(out, seen, fileName, text)
             }
         }
         return out
     }
 
-    /** API 26-28: the folder is a real directory we can list directly. */
-    private fun scanLegacy(): List<Found> {
-        val dir = File(
-            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-            RouteExport.FOLDER,
+    // --- 2. Direct file listing ------------------------------------------------------
+
+    private fun scanDirectFiles(): List<Found> {
+        val dirs = listOf(
+            File(Environment.getExternalStorageDirectory(), "Download/${RouteExport.FOLDER}"),
+            File("/sdcard/Download/${RouteExport.FOLDER}"),
+            File(Environment.getExternalStorageDirectory(), RouteExport.FOLDER),
         )
-        if (!dir.isDirectory) return emptyList()
         val out = ArrayList<Found>()
         val seen = HashSet<String>()
-        for (file in dir.listFiles() ?: return out) {
-            if (!file.isFile || !file.name.endsWith(".json", ignoreCase = true)) continue
-            val points = runCatching { RouteJson.decode(file.readText()) }.getOrNull() ?: continue
-            val name = file.name.substringBeforeLast('.')
-            if (points.size >= 2 && seen.add(name)) out.add(Found(name, points))
+        for (dir in dirs) {
+            val files = runCatching { dir.listFiles() }.getOrNull() ?: continue
+            for (file in files) {
+                if (!file.isFile || !file.name.endsWith(".json", ignoreCase = true)) continue
+                val text = runCatching { file.readText() }.getOrNull() ?: continue
+                addParsed(out, seen, file.name, text)
+            }
         }
         return out
+    }
+
+    // --- 3. Root shell (files owned by any app) --------------------------------------
+
+    private fun scanRootShell(): List<Found> {
+        val listing = execSu("ls -1 /sdcard/Download/${RouteExport.FOLDER} 2>/dev/null")
+            ?: return emptyList()
+        val out = ArrayList<Found>()
+        val seen = HashSet<String>()
+        for (raw in listing.lineSequence()) {
+            val fileName = raw.trim()
+            if (fileName.isEmpty() || !fileName.endsWith(".json", ignoreCase = true)) continue
+            val text = execSu("cat '/sdcard/Download/${RouteExport.FOLDER}/$fileName' 2>/dev/null")
+                ?: continue
+            addParsed(out, seen, fileName, text)
+        }
+        return out
+    }
+
+    /** Runs `su -c <cmd>`; null on any failure, timeout, or non-zero exit. */
+    private fun execSu(cmd: String): String? = try {
+        val process = ProcessBuilder("su", "-c", cmd).redirectErrorStream(true).start()
+        val finished = process.waitFor(4, TimeUnit.SECONDS)
+        if (!finished) {
+            process.destroyForcibly()
+            null
+        } else if (process.exitValue() != 0) {
+            process.inputStream.close()
+            null
+        } else {
+            process.inputStream.bufferedReader().use { it.readText() }
+        }
+    } catch (_: Throwable) {
+        null
+    }
+
+    /** Shared tail: parse one file's text and record it if it is a real, unseen route. */
+    private fun addParsed(out: MutableList<Found>, seen: MutableSet<String>, fileName: String, text: String) {
+        val points = RouteJson.decodeOrNull(text) ?: return
+        if (points.size < 2) return
+        val name = fileName.substringBeforeLast('.')
+        if (seen.add(name)) out.add(Found(name, points))
     }
 }
