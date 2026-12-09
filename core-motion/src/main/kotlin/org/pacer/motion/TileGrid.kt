@@ -63,7 +63,7 @@ interface TileGrid {
      * screen-order one. Hiding that here is what keeps the caller from having to know which
      * map it is drawing.
      */
-    fun tile(pixel: PixelPoint): TileRef
+    fun tile(pixel: PixelPoint, zoom: Int = -1): TileRef
 
     companion object {
         /** Edge of one tile, in pixels. Every raster source here uses 256. */
@@ -133,7 +133,7 @@ open class WebMercatorGrid(
         return if (perPixel <= 0.0) 0.0 else meters / perPixel
     }
 
-    override fun tile(pixel: PixelPoint): TileRef = screenOrderTile(pixel)
+    override fun tile(pixel: PixelPoint, zoom: Int): TileRef = screenOrderTile(pixel)
 
     protected fun worldSize(zoom: Int): Double =
         TileGrid.TILE_SIZE.toDouble() * 2.0.pow(zoom)
@@ -158,7 +158,7 @@ open class WebMercatorGrid(
  * Outside China the transform is the identity, which is why a route in Moscow draws
  * correctly on this grid without a special case.
  */
-class GcjTileGrid(
+open class GcjTileGrid(
     override val minZoom: Int = 3,
     override val maxZoom: Int = 19,
 ) : WebMercatorGrid("AMap", minZoom, maxZoom) {
@@ -168,6 +168,40 @@ class GcjTileGrid(
 
     override fun point(pixel: PixelPoint, zoom: Int): GeoPoint =
         CoordinateTransform.gcj02ToWgs84(super.point(pixel, zoom))
+}
+
+/**
+ * High-resolution WGS-84 imagery (Esri World Imagery) placed on the GCJ-02 plane.
+ *
+ * AMap's own satellite is GCJ-aligned but low-resolution; Esri's is sharp but WGS-84 true, so
+ * on AMap it looks a few hundred metres off. This grid serves both: coordinate placement is
+ * inherited from [GcjTileGrid] (a WGS-84 waypoint is shifted to GCJ before it is placed), so a
+ * point picked here lands exactly where AMap/高德 shows the same WGS-84 coordinate; only the
+ * TILE INDEX is taken from the true-WGS Web Mercator plane Esri actually cuts its tiles in.
+ *
+ * Why the index must differ: Esri's imagery is not GCJ-shifted. Fetching it by the GCJ-placed
+ * index would read tiles a few hundred metres away and the sharp imagery would sit offset from
+ * the waypoints - the very complaint this fixes. [tile] returns the true-WGS tile plus the
+ * sub-tile [TileRef] offset, which the view subtracts when it draws, so the imagery is shifted
+ * onto the GCJ plane seamlessly, tile after tile.
+ */
+class GcjEsriGrid(
+    override val minZoom: Int = 3,
+    override val maxZoom: Int = 19,
+) : GcjTileGrid(minZoom, maxZoom) {
+
+    override val name: String get() = "Esri(GCJ)"
+
+    /** The genuine WGS-84 Web Mercator plane Esri's imagery is cut into. */
+    private val imagery = WebMercatorGrid("Esri")
+
+    override fun tile(pixel: PixelPoint, zoom: Int): TileRef {
+        if (zoom < 0) return super.tile(pixel, zoom)
+        // The screen pixel is on the GCJ plane; `point` (inherited) gives the real WGS-84
+        // place shown there, and the true tile is the one covering that place on Esri.
+        val wgs = point(pixel, zoom)
+        return screenOrderTile(imagery.pixel(wgs, zoom))
+    }
 }
 
 /**
@@ -218,7 +252,7 @@ class Bd09Grid(
      * downward (that is why [pixel] negates). Undoing the negation here is what makes the
      * index match the tile the service names.
      */
-    override fun tile(pixel: PixelPoint): TileRef {
+    override fun tile(pixel: PixelPoint, zoom: Int): TileRef {
         val base = screenOrderTile(PixelPoint(pixel.x, -pixel.y))
         // insideY is in [0, TILE_SIZE); TILE_SIZE - 0 is TILE_SIZE, one past the last valid
         // pixel column/row. Wrap it back into range so a pixel exactly on a tile edge does

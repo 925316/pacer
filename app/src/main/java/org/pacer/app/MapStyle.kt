@@ -1,6 +1,7 @@
 package org.pacer.app
 
 import org.pacer.motion.Bd09Grid
+import org.pacer.motion.GcjEsriGrid
 import org.pacer.motion.GcjTileGrid
 import org.pacer.motion.TileGrid
 import org.pacer.motion.WebMercatorGrid
@@ -115,14 +116,17 @@ enum class MapStyle(
     },
 
     /**
-     * Esri World Imagery: Web Mercator, WGS-84, keyless, and markedly higher resolution than
-     * AMap's satellite over most places - the practical way to see a running track up close
-     * with no API key. Imagery only: Esri's street and topo tiles answer a tokenless request
-     * with a fixed placeholder, so this source offers no road layer.
+     * Esri World Imagery, GCJ-aligned: Web Mercator, keyless, and markedly higher resolution
+     * than AMap's satellite over most places - the practical way to see a running track up
+     * close with no API key, WITHOUT the WGS-vs-GCJ offset that makes a plain Esri layer sit a
+     * few hundred metres off 高德's points. [GcjEsriGrid] places waypoints on the GCJ plane
+     * (so they coincide with AMap/高德) while still fetching the sharp true-WGS Esri tiles.
+     * Imagery only: Esri's street and topo tiles answer a tokenless request with a fixed
+     * placeholder, so this source offers no road layer.
      */
     ESRI(
         label = "Esri",
-        grid = WebMercatorGrid("Esri"),
+        grid = GcjEsriGrid(),
         layers = listOf(MapLayer.SATELLITE),
     ) {
         override fun url(x: Int, y: Int, zoom: Int, layer: MapLayer): String =

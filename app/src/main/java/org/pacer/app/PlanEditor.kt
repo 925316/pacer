@@ -102,10 +102,47 @@ class PlanEditor(
         addView(summary)
     }
 
-    val view: LinearLayout = LinearLayout(activity).apply {
+    /**
+     * The gate that keeps the interval/pace editor out of the way: collapsed by default, the
+     * entire editor is one "advanced" row. Choosing a plan is a once-a-session action and its
+     * steppers are the tallest block on the page, so it lives here instead of on the run screen
+     * the user looks at every time.
+     */
+    private val advancedChevron = TextView(activity).apply {
+        textSize = 16f
+        setPadding(0, 0, dp(4), 0)
+        text = "\u25b8"
+    }
+
+    private val advancedRow: LinearLayout = LinearLayout(activity).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(0, dp(7), 0, dp(7))
+        isClickable = true
+        isFocusable = true
+        addView(advancedChevron)
+        addView(
+            TextView(activity).apply {
+                text = strings.planAdvanced
+                textSize = 16f
+                typeface = Typeface.DEFAULT_BOLD
+            },
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
+        )
+    }
+
+    /** Everything the advanced gate hides: the old folded header and its body. */
+    private val section: LinearLayout = LinearLayout(activity).apply {
         orientation = LinearLayout.VERTICAL
+        visibility = View.GONE
         addView(headerRow)
         addView(body)
+    }
+
+    val view: LinearLayout = LinearLayout(activity).apply {
+        orientation = LinearLayout.VERTICAL
+        addView(advancedRow)
+        addView(section)
     }
 
     /** False while the draft would not run; the screen shows that instead of starting. */
@@ -113,6 +150,8 @@ class PlanEditor(
         private set
 
     private var expanded = false
+    /** Whether the whole interval/pace editor is revealed behind the "advanced" gate. */
+    private var advancedOpen = false
 
     init {
         // Built here, not only from load(): the editor has a valid state of its own (no
@@ -120,6 +159,7 @@ class PlanEditor(
         // the config channel was not bound - which is most of the time, since it binds only
         // under the module.
         headerRow.setOnClickListener { toggle() }
+        advancedRow.setOnClickListener { setAdvanced(!advancedOpen) }
         buildBody()
         refresh()
         setShow(false)
@@ -243,8 +283,19 @@ class PlanEditor(
         body.addView(totals)
     }
 
-    /** Opens the editor, so a start that needs a plan can show what is wrong with it. */
-    fun open() = setShow(true)
+    /** Opens the advanced gate and the editor, so a start that needs a plan can show what is wrong. */
+    fun open() = setAdvanced(true)
+
+    /**
+     * Reveals or hides the whole editor. Opening also expands the steps body in one tap: the
+     * point of opening "advanced" is to edit the plan, not to look at a second fold.
+     */
+    private fun setAdvanced(open: Boolean) {
+        advancedOpen = open
+        section.visibility = if (open) View.VISIBLE else View.GONE
+        advancedChevron.text = if (open) "\u25be" else "\u25b8"
+        if (open) setShow(true)
+    }
 
     /**
      * Loads a stored plan; a blank or unreadable string leaves the editor as it is.

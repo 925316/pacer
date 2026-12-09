@@ -100,6 +100,8 @@ interface Strings {
     val bearing: String
     val bearingHint: String
     val intervalPlanSection: String
+    /** Header of the collapsed "advanced" section that hides the interval/pace editor. */
+    val planAdvanced: String
     val loopRoute: String
     val loopRouteHint: String
     val stepSimulation: String
@@ -433,6 +435,7 @@ object EnglishStrings : Strings {
         "0 is north and the number grows clockwise: 90 east, 180 south, 270 west. This is the " +
             "heading the run starts on; the knob changes it afterwards, and a route sets its own."
     override val intervalPlanSection = "Interval plan"
+    override val planAdvanced = "Advanced · interval plan"
     override val loopRoute = "Repeat the route (laps)"
     override val loopRouteHint =
         "A route run starts over at the first waypoint instead of stopping at the end. " +
@@ -774,6 +777,7 @@ object ChineseStrings : Strings {
         "0 是正北，数字顺时针增加：90 正东、180 正南、270 正西。这是运行开始时的方向；" +
             "之后由摇杆改变，跑路线时方向由路线自己决定。"
     override val intervalPlanSection = "变速计划"
+    override val planAdvanced = "高级 · 变速计划"
     override val loopRoute = "循环跑这条路线"
     override val loopRouteHint = "跑完最后一站后回到第一个路径点继续，而不是停下。距离和步数会继续累加。"
     override val stepSimulation = "步数与传感器模拟"

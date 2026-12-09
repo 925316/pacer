@@ -207,9 +207,15 @@ internal class TileMapView(
                         (firstX + col) * TILE_SIZE.toDouble(),
                         (firstY + row) * TILE_SIZE.toDouble(),
                     ),
+                    zoom,
                 )
-                val left = (originX + col * TILE_SIZE).roundToInt()
-                val top = (originY + row * TILE_SIZE).roundToInt()
+                // `inside` is the sub-tile offset of the fetched tile's content: zero for a
+                // grid whose tiles are cut in the very plane they are drawn in (every source
+                // but the GCJ-placed Esri imagery), and the datum shift for that one.
+                // Subtracting it slides the true-WGS imagery onto the GCJ plane seamlessly,
+                // tile after tile, instead of hundreds of metres off from the waypoints.
+                val left = (originX + col * TILE_SIZE).roundToInt() - ref.insideX.roundToInt()
+                val top = (originY + row * TILE_SIZE).roundToInt() - ref.insideY.roundToInt()
                 destination.set(left, top, left + TILE_SIZE, top + TILE_SIZE)
                 val bitmap = tiles.bitmap(ref.x, ref.y, zoom, source.url)
                 if (bitmap != null) {
