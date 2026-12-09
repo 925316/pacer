@@ -1,6 +1,7 @@
 package org.pacer.app
 
 import android.content.Context
+import android.net.Uri
 import org.pacer.motion.GeoPoint
 import org.pacer.motion.RouteDraft
 import org.pacer.motion.SavedRoutes
@@ -43,6 +44,21 @@ class RouteStore(context: Context) {
     }
 
     /**
+     * The folder the user granted (via SAF) for route import, or null.
+     *
+     * A persisted tree URI is the only way to read files another app dropped into Download
+     * on Android 11+ without all-files access or root: MediaStore only shows our own files.
+     * Once granted, the scanner lists this folder on every launch, so imports are automatic.
+     */
+    fun routeFolderUri(): Uri? =
+        (prefs.getString(KEY_FOLDER_URI, "") ?: "").takeIf { it.isNotEmpty() }
+            ?.let { runCatching { Uri.parse(it) }.getOrNull() }
+
+    fun saveRouteFolderUri(uri: Uri?) {
+        prefs.edit().putString(KEY_FOLDER_URI, uri?.toString() ?: "").apply()
+    }
+
+    /**
      * The geometry a run follows: the draft's own points.
      *
      * A method rather than handing the list out from the page, so both screens keep asking
@@ -68,6 +84,9 @@ class RouteStore(context: Context) {
         const val KEY_DRAFT = "draft"
         const val KEY_MAP = "map_style"
         const val KEY_LAYER = "map_layer"
+
+        /** Persisted SAF tree URI for the route-import folder. */
+        const val KEY_FOLDER_URI = "route_folder_uri"
 
         /** The named-route list; separate from the draft on purpose. */
         const val KEY_SAVED = "saved_routes"

@@ -222,6 +222,8 @@ interface Strings {
     /** Writing copies out to Download/Pacer, where a file manager can reach them. */
     val exportRoutes: String
     val scanRoutesImport: String
+    val routeFolderPick: String
+    val routeFolderPickFailed: String
     val routeImported: String
     val routeImportNone: String
     val exported: String
@@ -564,6 +566,8 @@ object EnglishStrings : Strings {
     override val recordingStatus = "%s (%d pts, %.0f m)"
     override val exportRoutes = "Export every route to Download/Pacer"
     override val scanRoutesImport = "Scan Download/Pacer for routes"
+    override val routeFolderPick = "Grant a folder to import routes…"
+    override val routeFolderPickFailed = "Could not open the folder picker."
     override val routeImported = "Imported %d route(s) from Download/%s."
     override val routeImportNone = "No new route files in Download/%s."
     override val exported = "Wrote %d file(s) to Download/%s."
@@ -891,6 +895,8 @@ object ChineseStrings : Strings {
     override val recordingStatus = "%s（%d 个点，%.0f 米）"
     override val exportRoutes = "导出全部路线到下载/Pacer"
     override val scanRoutesImport = "扫描导入路线（下载/Pacer）"
+    override val routeFolderPick = "选择路线文件夹（授权扫描）…"
+    override val routeFolderPickFailed = "打开文件夹选择器失败。"
     override val routeImported = "已导入 %d 条路线（来自 下载/%s）。"
     override val routeImportNone = "下载/%s 里没有新的路线文件。"
     override val exported = "已写入 %d 个文件到下载/%s。"

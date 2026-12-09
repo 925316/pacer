@@ -651,6 +651,10 @@ class MainActivity : Activity() {
         // The read side of export: pull any route files back into the list. It also runs once
         // automatically on app start, but a manual button lets the user refresh on demand.
         root.addView(action(strings.scanRoutesImport) { scanAndImportRoutes(auto = false) })
+        // SAF folder grant: the reliable way to read files another app dropped into a folder
+        // (Android 11+ scoped storage hides them from MediaStore). The grant is persisted, so
+        // later launches scan it automatically.
+        root.addView(action(strings.routeFolderPick) { pickRouteFolder() })
         return root
     }
 
@@ -1527,7 +1531,7 @@ class MainActivity : Activity() {
      */
     private fun scanAndImportRoutes(auto: Boolean) {
         thread(name = "pacer-route-scan", isDaemon = true) {
-            val found = RouteLibrary.scan(this@MainActivity).map { it.name to it.points }
+            val found = RouteLibrary.scan(this@MainActivity, store.routeFolderUri()).map { it.name to it.points }
             val routes = store.savedRoutes()
             val added = routes.importAll(found)
             if (added > 0) store.saveNamedRoutes(routes)
@@ -1541,6 +1545,34 @@ class MainActivity : Activity() {
                 }
             }
         }
+    }
+
+    /** Opens the SAF folder picker so the user can grant Download/Pacer for route import. */
+    private fun pickRouteFolder() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(
+            Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION,
+        )
+        runCatching { startActivityForResult(intent, REQUEST_PICK_FOLDER) }
+            .onFailure { setNotice(strings.routeFolderPickFailed, NoticeKind.FAILURE) }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQUEST_PICK_FOLDER) return
+        if (resultCode != Activity.RESULT_OK) return
+        val treeUri = data?.data ?: run {
+            setNotice(strings.routeFolderPickFailed, NoticeKind.FAILURE)
+            return
+        }
+        // Persist read access so the folder can be scanned on later launches without asking again.
+        runCatching {
+            contentResolver.takePersistableUriPermission(
+                treeUri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION,
+            )
+        }
+        store.saveRouteFolderUri(treeUri)
+        scanAndImportRoutes(auto = false)
     }
 
     /** Rebuilds the saved-route rows. */
@@ -2396,6 +2428,9 @@ class MainActivity : Activity() {
 
     private companion object {
         const val KEY_PAGE = "pacer.page"
+
+        /** Starts the SAF folder picker for route import. */
+        const val REQUEST_PICK_FOLDER = 2002
 
         /** Tab strip colours: the selected page is marked by an underline, not by colour alone. */
         val TAB_ACTIVE = 0xFF1A73E8.toInt()

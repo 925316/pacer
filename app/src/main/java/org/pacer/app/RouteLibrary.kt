@@ -2,8 +2,10 @@ package org.pacer.app
 
 import android.content.ContentUris
 import android.content.Context
+import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.provider.DocumentsContract
 import android.provider.MediaStore
 import org.pacer.motion.GeoPoint
 import org.pacer.motion.RouteJson
@@ -35,17 +37,54 @@ object RouteLibrary {
 
     data class Found(val name: String, val points: List<GeoPoint>)
 
-    fun scan(context: Context): List<Found> {
+    /**
+     * Collects route files from every source we can reach. [treeUri] is the folder the user
+     * granted via SAF (the reliable path for files placed by other apps); the rest are
+     * best-effort supplements.
+     */
+    fun scan(context: Context, treeUri: Uri? = null): List<Found> {
         val byName = LinkedHashMap<String, List<GeoPoint>>()
         fun absorb(list: List<Found>) {
             for (found in list) {
                 if (found.points.size >= 2) byName.putIfAbsent(found.name, found.points)
             }
         }
+        if (treeUri != null) {
+            absorb(runCatching { scanFolder(context, treeUri) }.getOrDefault(emptyList()))
+        }
         absorb(runCatching { scanMediaStore(context) }.getOrDefault(emptyList()))
         absorb(runCatching { scanDirectFiles() }.getOrDefault(emptyList()))
         absorb(runCatching { scanRootShell() }.getOrDefault(emptyList()))
         return byName.map { Found(it.key, it.value) }
+    }
+
+    // --- 0. SAF folder grant (works for files any app placed) ------------------------
+
+    private fun scanFolder(context: Context, treeUri: Uri): List<Found> {
+        val resolver = context.contentResolver
+        val treeDocId = DocumentsContract.getTreeDocumentId(treeUri)
+        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, treeDocId)
+        val projection = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+        )
+        val out = ArrayList<Found>()
+        val seen = HashSet<String>()
+        resolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+            val idCol = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+            val nameCol = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+            while (cursor.moveToNext()) {
+                val fileName = cursor.getString(nameCol) ?: continue
+                if (!fileName.endsWith(".json", ignoreCase = true)) continue
+                val docId = cursor.getString(idCol) ?: continue
+                val fileUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+                val text = runCatching {
+                    resolver.openInputStream(fileUri)?.bufferedReader()?.use { it.readText() }
+                }.getOrNull() ?: continue
+                addParsed(out, seen, fileName, text)
+            }
+        }
+        return out
     }
 
     // --- 1. MediaStore (this app's own exported files) -------------------------------
