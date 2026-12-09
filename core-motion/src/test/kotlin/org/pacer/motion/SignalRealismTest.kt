@@ -32,6 +32,21 @@ class SignalRealismTest {
     }
 
     @Test
+    fun `steady accuracy breathes so it is not a constant fingerprint`() {
+        val realism = SignalRealism(seed = 9L)
+        // Past the warmup the base value is settled, but the fix must still vary a little or
+        // the accuracy field repeats to the last bit and TrackAudit's own accuracy_stability
+        // rule (rightly) flags the track as synthetic.
+        val vals = (0 until 200).map { realism.next(it.toDouble(), 3.0, 1.0, 0f).accuracyMeters.toDouble() }
+        val steadied = vals.drop(60)
+        val mean = steadied.average()
+        val sd = kotlin.math.sqrt(steadied.sumOf { (it - mean) * (it - mean) } / steadied.size)
+        assertTrue("sd=$sd", sd > 0.05)
+        // ...but stays a plausible steady figure, not a volatile one.
+        assertTrue("sd=$sd", sd < 1.0)
+    }
+
+    @Test
     fun `altitude walks while the drift is on`() {
         val realism = SignalRealism(seed = 2L)
         repeat(120) { realism.next(it.toDouble(), 3.0, 1.0, 0f) }
@@ -109,5 +124,40 @@ class SignalRealismTest {
         assertTrue(fix.accuracyMeters > 0f)
         assertEquals(123f, fix.bearingDeg, 1e-6f)
         assertFalse(fix.dropout)
+    }
+
+    @Test
+    fun `altitude follows terrain and stays bounded`() {
+        val realism = SignalRealism(seed = 21L)
+        var maxAbs = 0.0
+        repeat(1500) { i ->
+            val a = realism.next(i.toDouble(), 3.0, 1.0, 0f).altitudeMeters
+            maxAbs = maxOf(maxAbs, kotlin.math.abs(a))
+        }
+        // Terrain peaks at A1+A2 = 4.5 m plus a bounded barometric walk; a drifting random
+        // walk (the old model) would exceed this over 25 minutes.
+        assertTrue("maxAbs=$maxAbs", maxAbs <= 5.8)
+        assertTrue("altitude never left zero: $maxAbs", maxAbs > 0.5)
+    }
+
+    @Test
+    fun `altitude depends on distance travelled, not just elapsed time`() {
+        // Same seed and same number of steps, different speeds => different distance travelled
+        // => different terrain. A model that keyed altitude off time/pure noise would match.
+        val slow = SignalRealism(seed = 30L)
+        val fast = SignalRealism(seed = 30L)
+        repeat(120) { slow.next(it.toDouble(), 1.0, 1.0, 0f) }
+        repeat(120) { fast.next(it.toDouble(), 4.0, 1.0, 0f) }
+        val aSlow = slow.next(121.0, 1.0, 1.0, 0f).altitudeMeters
+        val aFast = fast.next(121.0, 4.0, 1.0, 0f).altitudeMeters
+        assertTrue("slow=$aSlow fast=$aFast", kotlin.math.abs(aSlow - aFast) > 0.2)
+    }
+
+    @Test
+    fun `the first stationary sample keeps its real bearing`() {
+        // Regression: with no previous bearing the hold used to report the default 0f and
+        // throw away the bearing it was handed.
+        val realism = SignalRealism(seed = 8L)
+        assertEquals(123f, realism.next(0.0, 0.0, 1.0, 123f).bearingDeg, 1e-6f)
     }
 }

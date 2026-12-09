@@ -5,6 +5,12 @@
 // a device with no usable GNSS fix - indoors, or on an emulator - none is ever produced,
 // so rewriting a report means waiting forever. The registration is captured instead and
 // a fix is pushed on a timer.
+//
+// WHY A PROXY (P0-1): the registration is NOT swallowed. We register our own proxy listener
+// and let the platform call it: while idle it forwards the real fix (a module that is merely
+// installed must not break an app that has not started a run), and while a run is active it
+// drops the real fix (pushTick is delivering the fabrication). Swallowing the registration
+// outright used to leave an idle, in-scope app with no location at all.
 package org.pacer.hook.hooks
 
 import android.location.Location
@@ -33,12 +39,32 @@ object RouteReplayHooker {
         /** Where the caller asked its callback to run; null if it did not say. */
         val executor: java.util.concurrent.Executor?,
         val provider: String,
-    )
+        /** Requested minimum interval between deliveries, ms; 0 means every tick. */
+        val minTimeMs: Long = 0L,
+    ) {
+        @Volatile var lastDeliverMs: Long = 0L
+    }
 
-    private data class PiSink(val intent: android.app.PendingIntent, val provider: String)
+    private data class PiSink(
+        val intent: android.app.PendingIntent,
+        val provider: String,
+        val minTimeMs: Long = 0L,
+    ) {
+        @Volatile var lastDeliverMs: Long = 0L
+    }
 
     private val sinks = CopyOnWriteArrayList<Sink>()
     private val piSinks = CopyOnWriteArrayList<PiSink>()
+
+    /**
+     * Original listener -> the proxy actually registered with the platform.
+     *
+     * We register OUR proxy (not the app's listener) so the platform has one callback we
+     * control: it forwards the real fix while idle and drops it while a run is active. The
+     * map lets [removeUpdates]/[unregisterLocationListener] unregister the proxy the app
+     * never named.
+     */
+    private val proxyByOriginal = java.util.concurrent.ConcurrentHashMap<Any, Any>()
 
     @Volatile private var timerStarted = false
     private val timerLock = Any()
@@ -60,42 +86,60 @@ object RouteReplayHooker {
             var captured: Any? = null
             var handler: Handler? = null
             var pendingIntent: android.app.PendingIntent? = null
+            var executor: java.util.concurrent.Executor? = null
+            var minTimeMs = 0L
             for (arg in chain.args) {
                 if (arg is Handler) handler = arg
+                if (arg is Looper) handler = Handler(arg)
+                if (arg is java.util.concurrent.Executor) executor = arg
                 if (arg is android.app.PendingIntent) pendingIntent = arg
+                if (arg is Long && arg > 0L) minTimeMs = arg
+                if (arg != null && arg.javaClass.name == "android.location.LocationRequest") {
+                    val iv = readLongGetter(arg, "getIntervalMillis")
+                    if (iv > 0L) minTimeMs = iv
+                }
                 if (arg != null && isLocationSink(arg)) captured = arg
             }
-            if (captured != null || pendingIntent != null) {
-                if (captured != null) {
-                    // Captured unconditionally, not only while a run is active: a target
-                    // app registers once, usually before the user taps start.
-                    //
-                    // Nothing is delivered inside the registration itself. A caller that
-                    // registers and immediately removes again must receive nothing, or one
-                    // minimal pair of calls proves it is not talking to the platform.
-                    //
-                    // Re-registering replaces the sink, so a fix is not delivered twice.
-                    sinks.removeAll { it.sink === captured }
-                    sinks.add(Sink(captured, handler, null, provider))
-                }
-                if (pendingIntent != null) {
-                    piSinks.add(PiSink(pendingIntent, provider))
-                }
+            // P0-1 fix: register OUR proxy with the platform instead of swallowing the
+            // registration. Swallowing it left the app with NO location at all while the
+            // module was in scope but the run had not started (the proxy forwards real fixes
+            // then, and drops them once active, when pushTick delivers the fabrication).
+            val listener = captured as? LocationListener
+            if (listener != null) {
+                sinks.removeAll { it.sink === listener }
+                sinks.add(Sink(listener, handler, executor, provider, minTimeMs))
                 startTimerIfNeeded()
-                // Skip the real registration, or the app receives our fixes and the
-                // device's at once.
-                return@hookAllMethods null
+                val proxy = proxyFor(listener)
+                val newArgs = chain.args.map { if (it === listener) proxy else it }.toTypedArray()
+                return@hookAllMethods chain.proceed(newArgs)
+            }
+            if (pendingIntent != null) {
+                // PendingIntent cannot be proxied, so it is answered only while active; when
+                // idle the real registration is allowed through (an accepted limitation).
+                if (PacerRuntimeConfig.snapshot().active) {
+                    piSinks.removeAll { it.intent === pendingIntent }
+                    piSinks.add(PiSink(pendingIntent, provider, minTimeMs))
+                    startTimerIfNeeded()
+                    return@hookAllMethods null
+                }
+                return@hookAllMethods chain.proceed(chain.args.toTypedArray())
             }
             chain.proceed(chain.args.toTypedArray())
         }
 
         HookUtils.hookAllMethods(lm, "removeUpdates") { chain ->
-            for (arg in chain.args) {
-                if (arg == null) continue
-                sinks.removeAll { it.sink === arg }
-                if (arg is android.app.PendingIntent) piSinks.removeAll { it.intent === arg }
-            }
-            chain.proceed(chain.args.toTypedArray())
+            // Remove the proxy the platform actually holds, not the app's original listener.
+            val newArgs = chain.args.map { arg ->
+                if (arg == null) {
+                    null
+                } else {
+                    sinks.removeAll { it.sink === arg }
+                    StartupGate.cancel(System.identityHashCode(arg).toLong())
+                    if (arg is android.app.PendingIntent) piSinks.removeAll { it.intent === arg }
+                    proxyByOriginal.remove(arg) ?: arg
+                }
+            }.toTypedArray()
+            chain.proceed(newArgs)
         }
 
         // The registration API an app on Android 11+ is most likely to use, and a different
@@ -104,7 +148,7 @@ object RouteReplayHooker {
         HookUtils.hookAllMethods(lm, "registerLocationListener") { chain ->
             val provider = chain.args.firstOrNull { it is String } as? String
                 ?: LocationManager.GPS_PROVIDER
-            val listener = chain.args.firstOrNull { it != null && isLocationSink(it) }
+            val listener = chain.args.firstOrNull { it != null && isLocationSink(it) } as? LocationListener
             if (listener == null) {
                 chain.proceed(chain.args.toTypedArray())
             } else {
@@ -113,26 +157,34 @@ object RouteReplayHooker {
                 sinks.removeAll { it.sink === listener }
                 sinks.add(Sink(listener, null, executor, provider))
                 startTimerIfNeeded()
-                // Same reason as above: the real provider must not also answer.
-                null
+                val proxy = proxyFor(listener)
+                val newArgs = chain.args.map { if (it === listener) proxy else it }.toTypedArray()
+                chain.proceed(newArgs)
             }
         }
 
         HookUtils.hookAllMethods(lm, "unregisterLocationListener") { chain ->
-            for (arg in chain.args) {
-                if (arg != null) sinks.removeAll { it.sink === arg }
-            }
-            chain.proceed(chain.args.toTypedArray())
+            val newArgs = chain.args.map { arg ->
+                if (arg == null) {
+                    null
+                } else {
+                    sinks.removeAll { it.sink === arg }
+                    StartupGate.cancel(System.identityHashCode(arg).toLong())
+                    proxyByOriginal.remove(arg) ?: arg
+                }
+            }.toTypedArray()
+            chain.proceed(newArgs)
         }
 
         // The PendingIntent form, used by an app that wants fixes while its own process
-        // is asleep.
+        // is asleep. Answered only while active (or when the real registration is allowed
+        // through when idle); a PendingIntent cannot be proxied.
         HookUtils.hookAllMethods(lm, "registerLocationPendingIntent") { chain ->
             val provider = chain.args.firstOrNull { it is String } as? String
                 ?: LocationManager.GPS_PROVIDER
             val intent = chain.args.firstOrNull { it is android.app.PendingIntent }
                 as? android.app.PendingIntent
-            if (intent == null) {
+            if (intent == null || !PacerRuntimeConfig.snapshot().active) {
                 chain.proceed(chain.args.toTypedArray())
             } else {
                 piSinks.removeAll { it.intent === intent }
@@ -224,6 +276,63 @@ object RouteReplayHooker {
         }
     }
 
+    /** Returns the proxy for [listener], creating it once. */
+    private fun proxyFor(listener: LocationListener): LocationListener {
+        val existing = proxyByOriginal[listener]
+        if (existing is LocationListener) return existing
+        val proxy = locationListenerProxy(listener)
+        proxyByOriginal[listener] = proxy
+        return proxy
+    }
+
+    /**
+     * A LocationListener that stands in for [original] at the platform.
+     *
+     * While idle it forwards the real fix to [original] (the module in scope must not
+     * disturb an app that has not started a run); while a run is active it drops the real
+     * fix, because [pushTick] is delivering the fabrication and a second, real callback
+     * would contradict it. Lifecycle callbacks are always forwarded so provider enable /
+     * disable still reaches the app.
+     */
+    private fun locationListenerProxy(original: LocationListener): LocationListener {
+        val invocation = java.lang.reflect.InvocationHandler { _, method, args ->
+            when (method.name) {
+                "onLocationChanged" -> {
+                    if (!PacerRuntimeConfig.snapshot().active) {
+                        try {
+                            if (args == null) method.invoke(original) else method.invoke(original, *args)
+                        } catch (_: Throwable) {
+                        }
+                    }
+                    null
+                }
+                "equals" -> original === args?.getOrNull(0)
+                "hashCode" -> System.identityHashCode(original)
+                "toString" -> "PacerLocationProxy($original)"
+                else -> {
+                    try {
+                        if (args == null) method.invoke(original) else method.invoke(original, *args)
+                    } catch (_: Throwable) {
+                    }
+                    null
+                }
+            }
+        }
+        return java.lang.reflect.Proxy.newProxyInstance(
+            original.javaClass.classLoader,
+            arrayOf<Class<*>>(LocationListener::class.java),
+            invocation,
+        ) as LocationListener
+    }
+
+    /** Reads a long-returning no-arg getter (e.g. LocationRequest.getIntervalMillis), or 0. */
+    private fun readLongGetter(target: Any, name: String): Long =
+        try {
+            (target.javaClass.getMethod(name).invoke(target) as? Long) ?: 0L
+        } catch (_: Throwable) {
+            0L
+        }
+
     private fun startTimerIfNeeded() {
         synchronized(timerLock) {
             if (timerStarted) return
@@ -249,13 +358,34 @@ object RouteReplayHooker {
         // No position bookkeeping: the position is derived from the clock by CurrentFix,
         // the same value every other layer reads. Storing it here fought the config
         // channel's re-read and pulled straight-line runs back to their start.
-        val loc = fakeIfActive(LocationManager.GPS_PROVIDER) ?: return
+        //
+        // P1-8: build one fix per distinct requested provider and deliver each sink its own
+        // provider. Labelling every delivery "gps" is a detection tell for a network/passive
+        // listener, whose fixes must carry the provider it registered for.
+        val byProvider = HashMap<String, Location?>()
+        fun fixFor(provider: String): Location? = byProvider.getOrPut(provider) { fakeIfActive(provider) }
+
+        val nowMs = SystemClock.elapsedRealtime()
         for (sink in sinks.toList()) {
+            // First-fix gate: while the app is also listening for satellite status, hold the
+            // very first delivery until a sky is ready (or the grace window passes), so the
+            // app never sees a fix that contradicts an empty sky. Later fixes flow freely.
+            if (sink.lastDeliverMs == 0L &&
+                !StartupGate.allowFirstDelivery(System.identityHashCode(sink.sink).toLong())
+            ) {
+                continue
+            }
+            // P1-7: honour the interval the caller passed. The tick is 1 s, so a request for
+            // e.g. 5 s is delivered on every fifth tick; a 0 / absent interval means "every
+            // tick", which is the previous behaviour and no change for the common case.
+            if (sink.minTimeMs > 0L && nowMs - sink.lastDeliverMs < sink.minTimeMs) continue
+            val base = fixFor(sink.provider) ?: continue
+            sink.lastDeliverMs = nowMs
             try {
                 val deliver = Runnable {
                     try {
                         // The registration may have been removed since the snapshot.
-                        if (sinks.contains(sink)) invokeAccept(sink.sink, Location(loc))
+                        if (sinks.contains(sink)) invokeAccept(sink.sink, Location(base))
                     } catch (_: Throwable) {
                     }
                 }
@@ -267,10 +397,13 @@ object RouteReplayHooker {
             }
         }
         for (pi in piSinks.toList()) {
+            if (pi.minTimeMs > 0L && nowMs - pi.lastDeliverMs < pi.minTimeMs) continue
+            val base = fixFor(pi.provider) ?: continue
+            pi.lastDeliverMs = nowMs
             try {
                 val ctx = appContext() ?: continue
                 val intent = android.content.Intent()
-                intent.putExtra(LocationManager.KEY_LOCATION_CHANGED, Location(loc))
+                intent.putExtra(LocationManager.KEY_LOCATION_CHANGED, Location(base))
                 intent.putExtra(LocationManager.KEY_PROVIDER_ENABLED, true)
                 pi.intent.send(ctx, 0, intent)
             } catch (_: Throwable) {
@@ -290,7 +423,7 @@ object RouteReplayHooker {
 
     private fun fakeIfActive(provider: String): Location? {
         val cfg = PacerRuntimeConfig.snapshot()
-        if (!cfg.active || cfg.latitude == 0.0 || cfg.longitude == 0.0) return null
+        if (!cfg.active || (cfg.latitude == 0.0 && cfg.longitude == 0.0)) return null
         return LocationInjector.buildLocation(provider, cfg, SystemClock.elapsedRealtimeNanos())
     }
 }

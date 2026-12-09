@@ -4,6 +4,7 @@ import org.pacer.motion.CoordinateOverride
 import org.pacer.motion.CoordinateSystem
 import org.pacer.motion.PacePlan
 import org.pacer.motion.RealismToggles
+import org.pacer.motion.RemoteConfig
 import org.pacer.motion.SpeedPlan
 
 /**
@@ -28,6 +29,14 @@ object PacerRuntimeConfig {
      * agree with each other, and this one is no exception.
      */
     @Volatile var mockBluetooth: Boolean = true
+
+    /**
+     * Built-in offline remote config (the cloud config's offline equivalent), already parsed
+     * and sanitized. Hooks read concrete knobs (sensor rate/noise, first-frame grace, accuracy
+     * band, channel switches) through it instead of a server round-trip. Defaults to a sane,
+     * fully-on [RemoteConfig] so an install with no config file behaves as before.
+     */
+    @Volatile var remoteConfig: RemoteConfig = RemoteConfig.defaults()
 
     /**
      * Which signal-realism behaviours to simulate. Held as the engine's own type so the

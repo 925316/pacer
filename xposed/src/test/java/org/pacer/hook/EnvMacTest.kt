@@ -49,4 +49,37 @@ class EnvMacTest {
     fun `the same seed produces the same access point address`() {
         assertEquals(EnvGeo.apMacForSeed(42L), EnvGeo.apMacForSeed(42L))
     }
+
+    @Test
+    fun `generated access point addresses are valid and off the blacklist`() {
+        for (seed in 0L until 500L) {
+            val mac = EnvGeo.apMacForSeed(seed * 2654435761L)
+            assertTrue("invalid bssid $mac (seed=$seed)", EnvGeo.isValidBssid(mac))
+        }
+    }
+
+    @Test
+    fun `blacklisted and malformed bssids are rejected`() {
+        assertFalse(EnvGeo.isValidBssid("00:00:00:00:00:00"))
+        assertFalse(EnvGeo.isValidBssid("ff:ff:ff:ff:ff:ff"))
+        assertFalse(EnvGeo.isValidBssid("02:00:00:00:00:00"))
+        assertFalse(EnvGeo.isValidBssid("08:00:27:11:22:33")) // VirtualBox
+        assertFalse(EnvGeo.isValidBssid("00:50:56:aa:bb:cc")) // VMware
+        assertFalse(EnvGeo.isValidBssid("02:42:ac:11:22:33")) // Docker
+        assertFalse(EnvGeo.isValidBssid("not-a-mac"))
+        assertFalse(EnvGeo.isValidBssid("00:1a:11:aa:bb")) // too short
+        assertTrue(EnvGeo.isValidBssid("00:1a:11:aa:bb:cc"))
+    }
+
+    @Test
+    fun `visible ssid is never a placeholder`() {
+        assertTrue(EnvGeo.isPlaceholderSsid("<unknown ssid>"))
+        assertFalse(EnvGeo.isPlaceholderSsid("MyWiFi"))
+        assertEquals("MyWiFi", EnvGeo.visibleSsid("MyWiFi", "00:1a:11:aa:bb:cc"))
+        val fromEmpty = EnvGeo.visibleSsid("", "00:1a:11:aa:bb:cc")
+        assertTrue("empty ssid produced '$fromEmpty'", fromEmpty.isNotEmpty())
+        assertFalse(EnvGeo.isPlaceholderSsid(fromEmpty))
+        val fromPlaceholder = EnvGeo.visibleSsid("<unknown ssid>", "00:1a:11:aa:bb:cc")
+        assertFalse(EnvGeo.isPlaceholderSsid(fromPlaceholder))
+    }
 }

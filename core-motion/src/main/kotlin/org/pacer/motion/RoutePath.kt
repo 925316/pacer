@@ -25,7 +25,10 @@ object GeoMath {
         val s1 = sin(dLat / 2) * sin(dLat / 2) +
             cos(Math.toRadians(a.lat)) * cos(Math.toRadians(b.lat)) *
             sin(dLon / 2) * sin(dLon / 2)
-        return 2 * EARTH_RADIUS_METERS * atan2(sqrt(s1), sqrt(1 - s1))
+        // Near-antipodal points: floating error can push s1 just above 1, and sqrt(1 - s1)
+        // then returns NaN, poisoning the distance. Clamp to the valid haversine domain.
+        val s = s1.coerceIn(0.0, 1.0)
+        return 2 * EARTH_RADIUS_METERS * atan2(sqrt(s), sqrt(1 - s))
     }
 
     fun bearing(a: GeoPoint, b: GeoPoint): Float {
@@ -66,12 +69,16 @@ object GeoMath {
 /**
  * A polyline of waypoints with cached cumulative segment lengths.
  */
-class RoutePath(points: List<GeoPoint>) {
+class RoutePath(points: List<GeoPoint>, waits: List<Double> = List(points.size) { 0.0 }) {
     val points: List<GeoPoint> = points.toList()
+
+    /** Optional dwell seconds per vertex; same length as [points], 0 means pass through. */
+    val waits: List<Double> = waits.toList()
     private val cumLen: List<Double>
 
     init {
         require(this.points.size >= 2) { "route needs at least 2 points" }
+        require(this.waits.size == this.points.size) { "waits must match points" }
         val acc = ArrayList<Double>(this.points.size)
         var total = 0.0
         acc.add(0.0)
@@ -83,6 +90,15 @@ class RoutePath(points: List<GeoPoint>) {
     }
 
     val totalLengthMeters: Double get() = cumLen.last()
+
+    /** Sum of every per-vertex dwell, in seconds. */
+    val totalWaitSeconds: Double get() = waits.sum()
+
+    /** Vertices with a positive dwell, as (distanceAlongRouteMeters, seconds), in route order. */
+    fun dwellPoints(): List<Pair<Double, Double>> =
+        waits.indices
+            .filter { waits[it] > 0.0 }
+            .map { cumLen[it] to waits[it] }
 
     fun toJson(): String = RoutePath.toJson(this)
 
@@ -152,10 +168,14 @@ class RoutePath(points: List<GeoPoint>) {
     companion object {
         fun fromPoints(points: List<GeoPoint>): RoutePath = RoutePath(points)
 
-        /** Parses the shared [RouteJson] wire format. Throws on malformed text. */
-        fun fromJson(text: String): RoutePath = RoutePath(RouteJson.decode(text))
+        /** Builds from decoded waypoints, preserving their dwell times. */
+        fun fromWaypoints(waypoints: List<RouteJson.RouteWaypoint>): RoutePath =
+            RoutePath(waypoints.map { it.point }, waypoints.map { it.waitSec })
 
-        fun toJson(route: RoutePath): String = RouteJson.encode(route.points)
+        /** Parses the shared [RouteJson] wire format, preserving any dwell times. Throws on malformed text. */
+        fun fromJson(text: String): RoutePath = fromWaypoints(RouteJson.decodeWaypoints(text))
+
+        fun toJson(route: RoutePath): String = RouteJson.encode(route.points, route.waits)
 
         fun toJson(points: List<GeoPoint>): String = RouteJson.encode(points)
     }

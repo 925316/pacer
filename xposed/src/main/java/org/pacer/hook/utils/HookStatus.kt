@@ -98,6 +98,51 @@ object HookStatus {
     }
 
     /**
+     * The same report as [summary] but machine-readable, for a device test that wants to
+     * parse which installers attached instead of scraping a log line (§5-9). A stable shape:
+     *
+     * {"total":N,"installed":{tag:count},"components":{name:{resolved,candidateIndex,
+     *  candidateCount,loader}},"failed":{tag:"reason"}}
+     *
+     * Everything is escaped so an arbitrary installer tag or exception message cannot break it.
+     */
+    fun json(): String {
+        val installed = hookedPerTag.entries
+            .sortedBy { it.key }
+            .joinToString(",") { "\"${esc(it.key)}\":${it.value}" }
+        val failed = failures.entries
+            .sortedBy { it.key }
+            .joinToString(",") { "\"${esc(it.key)}\":\"${esc(it.value)}\"" }
+        val comps = components.entries
+            .sortedBy { it.key }
+            .joinToString(",") { "\"${esc(it.key)}\":${componentJson(it.value)}" }
+        return "{\"total\":${totalHooked.get()},\"installed\":{$installed}," +
+            "\"components\":{$comps},\"failed\":{$failed}}"
+    }
+
+    private fun componentJson(r: Resolution): String {
+        val resolved = r.resolved?.let { "\"${esc(it)}\"" } ?: "null"
+        val loader = r.loader?.let { "\"${esc(it)}\"" } ?: "null"
+        return "{\"resolved\":$resolved,\"candidateIndex\":${r.candidateIndex}," +
+            "\"candidateCount\":${r.candidateCount},\"loader\":$loader}"
+    }
+
+    private fun esc(s: String): String {
+        val sb = StringBuilder(s.length + 8)
+        for (c in s) {
+            when (c) {
+                '\\' -> sb.append("\\\\")
+                '"' -> sb.append("\\\"")
+                '\n' -> sb.append("\\n")
+                '\r' -> sb.append("\\r")
+                '\t' -> sb.append("\\t")
+                else -> if (c < ' ') sb.append("\\u%04x".format(c.code)) else sb.append(c)
+            }
+        }
+        return sb.toString()
+    }
+
+    /**
      * One component as it reads in the report. The quiet case is just
      * `NAME=class`; `#2/3` says a later candidate matched, `via apex` says the
      * ordinary loaders could not see the class, and `missing(3 searched)` says

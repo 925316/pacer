@@ -409,14 +409,16 @@ object TrackAudit {
         return Finding("checkpoint", score, "missed=$missed/${options.requiredCheckpoints.size}")
     }
 
-    /** Rule 9: timestamps must be strictly increasing and non-NaN. */
+    /** Rule 9: timestamps must be non-decreasing and non-NaN. Duplicate timestamps are
+     *  tolerated: batched or coalesced fix streams legitimately repeat a timestamp, so only
+     *  a real backwards jump (b < a) is a tell. */
     private fun monotonicTime(fixes: List<FixSample>): Finding {
         var violations = 0
         if (fixes[0].tSec.isNaN()) violations++
         for (i in 1 until fixes.size) {
             val a = fixes[i - 1].tSec
             val b = fixes[i].tSec
-            if (a.isNaN() || b.isNaN() || b <= a) violations++
+            if (a.isNaN() || b.isNaN() || b < a) violations++
         }
         val score = if (violations > 0) 1.0 else 0.0
         return Finding("monotonic_time", score, "violations=$violations")

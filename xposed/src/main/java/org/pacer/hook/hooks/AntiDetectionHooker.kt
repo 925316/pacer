@@ -32,6 +32,16 @@ object AntiDetectionHooker {
         "android.permission.ACCESS_COARSE_LOCATION",
         "android.permission.ACCESS_BACKGROUND_LOCATION",
     )
+
+    /**
+     * Both spellings of the secure setting that marks a device as mock-location capable.
+     * `ALLOW_MOCK_LOCATION` is the historical name ("allow_mock_location"); the modern
+     * `mock_location` is the runtime one. A detector may read either depending on the SDK
+     * level it was compiled against, so both are answered.
+     */
+    private val mockLocationKeys = setOf("mock_location", "allow_mock_location")
+
+    private fun isMockLocationKey(arg: Any?): Boolean = arg is String && mockLocationKeys.contains(arg)
     private val bluetoothPermissions = setOf(
         "android.permission.BLUETOOTH",
         "android.permission.BLUETOOTH_ADMIN",
@@ -68,7 +78,14 @@ object AntiDetectionHooker {
 
     private fun hookAppOps(classLoader: ClassLoader) {
         val appOps = HookUtils.findClassIfExists("android.app.AppOpsManager", classLoader) ?: return
-        for (m in arrayOf("checkOp", "checkOpNoThrow", "noteOp", "noteOpNoThrow", "noteProxyOp", "noteProxyOpNoThrow")) {
+        for (m in arrayOf(
+            "checkOp", "checkOpNoThrow", "noteOp", "noteOpNoThrow",
+            "noteProxyOp", "noteProxyOpNoThrow",
+            // The unsafe* variants skip the caller-uid check and are what a detector that
+            // wants a definitive answer reaches for; leaving them unhooked let OP_MOCK_LOCATION
+            // slip through a second door.
+            "unsafeCheckOp", "unsafeCheckOpNoThrow", "unsafeCheckOpRaw", "unsafeCheckOpRawNoThrow",
+        )) {
             HookUtils.hookAllMethods(appOps, m) { chain ->
                 val cfg = PacerRuntimeConfig.snapshot()
                 if (!cfg.active) return@hookAllMethods chain.proceed(chain.args.toTypedArray())
@@ -89,7 +106,7 @@ object AntiDetectionHooker {
     private fun hookSettingsSecure(classLoader: ClassLoader) {
         val secure = HookUtils.findClassIfExists("android.provider.Settings\$Secure", classLoader) ?: return
         HookUtils.hookExact(secure, "getInt", ContentResolver::class.java, String::class.java) { chain ->
-            if (PacerRuntimeConfig.snapshot().active && chain.args.getOrNull(1) == "mock_location") {
+            if (PacerRuntimeConfig.snapshot().active && isMockLocationKey(chain.args.getOrNull(1))) {
                 return@hookExact 0
             }
             chain.proceed(chain.args.toTypedArray())
@@ -97,13 +114,43 @@ object AntiDetectionHooker {
         HookUtils.hookExact(
             secure, "getInt", ContentResolver::class.java, String::class.java, Int::class.javaPrimitiveType!!,
         ) { chain ->
-            if (PacerRuntimeConfig.snapshot().active && chain.args.getOrNull(1) == "mock_location") {
+            if (PacerRuntimeConfig.snapshot().active && isMockLocationKey(chain.args.getOrNull(1))) {
                 return@hookExact 0
             }
             chain.proceed(chain.args.toTypedArray())
         }
+        // getLong/getFloat overloads: a detector compiled against a numeric accessor never
+        // calls getInt, so the key has to be answered through every getter it might use.
+        HookUtils.hookExact(secure, "getLong", ContentResolver::class.java, String::class.java) { chain ->
+            if (PacerRuntimeConfig.snapshot().active && isMockLocationKey(chain.args.getOrNull(1))) {
+                return@hookExact 0L
+            }
+            chain.proceed(chain.args.toTypedArray())
+        }
+        HookUtils.hookExact(
+            secure, "getLong", ContentResolver::class.java, String::class.java, Long::class.javaPrimitiveType!!,
+        ) { chain ->
+            if (PacerRuntimeConfig.snapshot().active && isMockLocationKey(chain.args.getOrNull(1))) {
+                return@hookExact 0L
+            }
+            chain.proceed(chain.args.toTypedArray())
+        }
+        HookUtils.hookExact(secure, "getFloat", ContentResolver::class.java, String::class.java) { chain ->
+            if (PacerRuntimeConfig.snapshot().active && isMockLocationKey(chain.args.getOrNull(1))) {
+                return@hookExact 0f
+            }
+            chain.proceed(chain.args.toTypedArray())
+        }
+        HookUtils.hookExact(
+            secure, "getFloat", ContentResolver::class.java, String::class.java, Float::class.javaPrimitiveType!!,
+        ) { chain ->
+            if (PacerRuntimeConfig.snapshot().active && isMockLocationKey(chain.args.getOrNull(1))) {
+                return@hookExact 0f
+            }
+            chain.proceed(chain.args.toTypedArray())
+        }
         HookUtils.hookExact(secure, "getString", ContentResolver::class.java, String::class.java) { chain ->
-            if (PacerRuntimeConfig.snapshot().active && chain.args.getOrNull(1) == "mock_location") {
+            if (PacerRuntimeConfig.snapshot().active && isMockLocationKey(chain.args.getOrNull(1))) {
                 return@hookExact "0"
             }
             chain.proceed(chain.args.toTypedArray())

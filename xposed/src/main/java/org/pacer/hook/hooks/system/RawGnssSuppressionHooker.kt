@@ -59,18 +59,30 @@ object RawGnssSuppressionHooker {
     }
 
     /**
-     * Skips the registration without invoking the original: a boolean
-     * registration reports failure, a void one is simply never registered.
-     * Anything with another return shape keeps the original contract instead
-     * of risking a class-cast or a bogus handle.
+     * Skips the registration without invoking the original, returning a value that means
+     * "not registered" for the method's own return type.
+     *
+     * The previous version only answered boolean and void registrations; any int-returning
+     * registration (`registerGnssMeasurementsCallback` on some releases returns a status
+     * code) was passed through to the real implementation, which then started delivering raw
+     * pseudoranges / navigation messages - exactly what this hooker exists to prevent. Every
+     * primitive return shape now gets its failure code, and a reference-returning registration
+     * gets null (no handle) instead of proceeding, so no code path leaks raw GNSS.
      */
     private fun refuse(chain: XposedInterface.Chain): Any? {
         if (!PacerRuntimeConfig.snapshot().active) return chain.proceed(chain.args.toTypedArray())
         val returnType = (chain.executable as? java.lang.reflect.Method)?.returnType
-        if (returnType === java.lang.Boolean.TYPE) return false
-        if (returnType != null && returnType !== java.lang.Void.TYPE) {
-            return chain.proceed(chain.args.toTypedArray())
+        return when {
+            returnType == null || returnType === java.lang.Void.TYPE -> null
+            returnType === java.lang.Boolean.TYPE -> false
+            returnType === java.lang.Integer.TYPE -> 0
+            returnType === java.lang.Long.TYPE -> 0L
+            returnType === java.lang.Short.TYPE -> 0.toShort()
+            returnType === java.lang.Byte.TYPE -> 0.toByte()
+            returnType === java.lang.Float.TYPE -> 0f
+            returnType === java.lang.Double.TYPE -> 0.0
+            returnType === java.lang.Character.TYPE -> '\u0000'
+            else -> null // reference-returning registration: no handle, and never proceed
         }
-        return null
     }
 }

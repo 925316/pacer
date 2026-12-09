@@ -60,7 +60,7 @@ object WifiFabricator {
 
     /** Overwrites every radio detail a WifiInfo getter can read. */
     internal fun mutateWifiInfo(info: Any, ap: FakeRadioEnvironment.WifiAp, classLoader: ClassLoader) {
-        HookUtils.setFieldQuietly(info, "mSSID", EnvGeo.quoteSsid(ap.ssid))
+        HookUtils.setFieldQuietly(info, "mSSID", EnvGeo.quoteSsid(EnvGeo.visibleSsid(ap.ssid, ap.bssid)))
         HookUtils.setFieldQuietly(info, "mBSSID", ap.bssid)
         // mMacAddress is the station's own address, not the AP's. Setting it to the
         // BSSID made getMacAddress() and getBSSID() agree on something they never

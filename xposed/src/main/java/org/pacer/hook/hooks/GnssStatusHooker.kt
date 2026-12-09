@@ -8,12 +8,32 @@ package org.pacer.hook.hooks
 import org.pacer.hook.config.PacerRuntimeConfig
 import org.pacer.hook.utils.HookUtils
 import org.pacer.hook.utils.PacerLog
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
+import org.pacer.motion.SkyCatalog
+import org.pacer.motion.SatelliteCatalog
+import org.pacer.hook.hooks.env.EnvGeo
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 
 object GnssStatusHooker {
 
     private val hookedCallbacks = ConcurrentHashMap<Class<*>, Boolean>()
+
+    /** One registered GnssStatus.Callback plus where the caller asked it to run. */
+    private class StatusSink(
+        val callback: Any,
+        val handler: Handler?,
+        val executor: java.util.concurrent.Executor?,
+    )
+
+    private val statusSinks = CopyOnWriteArrayList<StatusSink>()
+
+    /** True while any app in this process is listening for satellite status. */
+    fun hasStatusSinks(): Boolean = statusSinks.isNotEmpty()
+
+    @Volatile private var statusTimerStarted = false
 
     /**
      * Fields that getSvid(i) / getCn0DbHz(i) / usedInFix(i) /
@@ -44,11 +64,33 @@ object GnssStatusHooker {
         // Modern GnssStatus.Callback registration: capture the callback class
         // so we can patch onSatelliteStatusChanged below.
         HookUtils.hookAllMethods(lm, "registerGnssStatusCallback") { chain ->
+            var callback: Any? = null
+            var handler: Handler? = null
+            var executor: java.util.concurrent.Executor? = null
             for (arg in chain.args) {
+                if (arg is Handler) handler = arg
+                if (arg is Looper) handler = Handler(arg)
+                if (arg is java.util.concurrent.Executor) executor = arg
                 if (arg != null && hasTypeByName(arg.javaClass, "android.location.GnssStatus\$Callback")) {
-                    hookCallbackClass(arg.javaClass)
-                    break
+                    callback = arg
                 }
+            }
+            // P1-4: remember the instance so a synchronous, already-known sky can be pushed
+            // to it. On a device with no usable GNSS the real onSatelliteStatusChanged never
+            // fires, so an app that only listens here would show an empty sky while the
+            // injected Location claims a fix with satellites.
+            if (callback != null) {
+                hookCallbackClass(callback.javaClass)
+                statusSinks.removeAll { it.callback === callback }
+                statusSinks.add(StatusSink(callback, handler, executor))
+                startStatusTimerIfNeeded()
+            }
+            chain.proceed(chain.args.toTypedArray())
+        }
+
+        HookUtils.hookAllMethods(lm, "unregisterGnssStatusCallback") { chain ->
+            for (arg in chain.args) {
+                if (arg != null) statusSinks.removeAll { it.callback === arg }
             }
             chain.proceed(chain.args.toTypedArray())
         }
@@ -65,6 +107,118 @@ object GnssStatusHooker {
                     chain.proceed(chain.args.toTypedArray())
                 }
             }
+        }
+    }
+
+    private fun startStatusTimerIfNeeded() {
+        synchronized(this) {
+            if (statusTimerStarted) return
+            statusTimerStarted = true
+        }
+        val handler = Handler(Looper.getMainLooper())
+        val tick = object : Runnable {
+            override fun run() {
+                try {
+                    pushStatus()
+                } catch (_: Throwable) {
+                } finally {
+                    handler.postDelayed(this, 1000L)
+                }
+            }
+        }
+        handler.post(tick)
+    }
+
+    /** Pushes the current published sky to every registered callback while a run is active. */
+    private fun pushStatus() {
+        val cfg = PacerRuntimeConfig.snapshot()
+        if (!cfg.active) return
+        // Prefer the sky the location injector published. If the app listens only for status
+        // and has not read a Location yet, build one from the current counts so it is not left
+        // with an empty sky; the same session seed keeps it stable across ticks.
+        val sky = LastSky.currentSky() ?: run {
+            val status = LastSky.current()
+            SatelliteCatalog.build(
+                seed = EnvGeo.sessionSeed(cfg.startTimestamp),
+                targetCount = status.inView,
+                usedInFixTarget = status.usedInFix,
+            )
+        }
+        if (sky.inView <= 0) return
+        val status = buildStatus(sky) ?: return
+        for (sink in statusSinks.toList()) {
+            try {
+                val deliver = Runnable {
+                    try {
+                        if (statusSinks.contains(sink)) invokeStatus(sink.callback, status)
+                    } catch (_: Throwable) {
+                    }
+                }
+                when {
+                    sink.executor != null -> sink.executor.execute(deliver)
+                    else -> (sink.handler ?: Handler(Looper.getMainLooper())).post(deliver)
+                }
+            } catch (_: Throwable) {
+            }
+        }
+        // A sky has been delivered this tick: release any first fix held for satellite init.
+        StartupGate.markSatelliteReady()
+    }
+
+    /**
+     * Builds a real android.location.GnssStatus from [sky] via the public GnssStatus.Builder,
+     * so the synthetic status is a first-class object the app can iterate. Reflected rather
+     * than referenced directly so a pre-API-24 device never has to load the class.
+     */
+    private fun buildStatus(sky: SkyCatalog): Any? {
+        return try {
+            val builderClass = Class.forName("android.location.GnssStatus\$Builder")
+            val builder = builderClass.getDeclaredConstructor().newInstance()
+            val add6 = try {
+                builderClass.getMethod(
+                    "addSatellite",
+                    Integer.TYPE, Integer.TYPE,
+                    java.lang.Float.TYPE, java.lang.Float.TYPE, java.lang.Float.TYPE, java.lang.Float.TYPE,
+                )
+            } catch (_: Throwable) {
+                null
+            }
+            val add5 = if (add6 == null) {
+                builderClass.getMethod(
+                    "addSatellite",
+                    Integer.TYPE, Integer.TYPE,
+                    java.lang.Float.TYPE, java.lang.Float.TYPE, java.lang.Float.TYPE,
+                )
+            } else {
+                null
+            }
+            for (s in sky.sats) {
+                if (add6 != null) {
+                    add6.invoke(
+                        builder,
+                        s.constellation.type,
+                        s.svid,
+                        s.cnrDbHz,
+                        s.elevationDeg,
+                        s.azimuthDeg,
+                        s.carrierFrequencyHz.toFloat(),
+                    )
+                } else if (add5 != null) {
+                    add5.invoke(builder, s.constellation.type, s.svid, s.cnrDbHz, s.elevationDeg, s.azimuthDeg)
+                }
+            }
+            builderClass.getMethod("build").invoke(builder)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun invokeStatus(callback: Any, status: Any) {
+        try {
+            val m = callback.javaClass.getMethod("onSatelliteStatusChanged", status.javaClass)
+            m.isAccessible = true
+            m.invoke(callback, status)
+        } catch (_: Throwable) {
         }
     }
 

@@ -93,7 +93,7 @@ object MapSdkHooker {
     /** Active target coords in WGS84, or null when idle. */
     private fun activeWgs84(): GeoPoint? {
         val cfg = PacerRuntimeConfig.snapshot()
-        if (!cfg.active || cfg.latitude == 0.0 || cfg.longitude == 0.0) return null
+        if (!cfg.active || (cfg.latitude == 0.0 && cfg.longitude == 0.0)) return null
         // The CURRENT position, not the configured start: a location SDK that answers
         // with the origin while android.location walks the route is the most visible
         // disagreement there is, and these SDKs are the primary path for many apps.
@@ -108,9 +108,23 @@ object MapSdkHooker {
      * only rewrites the argument of a callback that does not happen has no effect at
      * all. This set is what the timer drives instead.
      */
-    private val locationSinks = java.util.concurrent.CopyOnWriteArrayList<Any>()
+    private val locationSinks = org.pacer.motion.SinkRegistry<Any>()
 
     @Volatile private var pumpStarted = false
+
+    /**
+     * When the SDK's own callback last delivered a (patched) fix. The pump skips a round
+     * right after, so an app on a device that DOES get real fixes is not handed two
+     * locations per second (one from the SDK, one from the pump).
+     */
+    @Volatile private var lastAmapCallbackMs = 0L
+
+    /** Baidu listeners captured for the active pump, and its own dedupe clock. */
+    private val baiduSinks = org.pacer.motion.SinkRegistry<Any>()
+
+    @Volatile private var baiduPumpStarted = false
+
+    @Volatile private var lastBaiduCallbackMs = 0L
 
     /**
      * Builds an AMapLocation carrying the current fix.
@@ -173,13 +187,79 @@ object MapSdkHooker {
     private fun pushSdkTick() {
         if (locationSinks.isEmpty()) return
         val coords = gcjCoords() ?: return
+        // P1-12: if the SDK's own patched callback fired in the last tick, skip the pump so
+        // the app does not receive two fixes per second.
+        if (android.os.SystemClock.elapsedRealtime() - lastAmapCallbackMs < 1500L) return
         val loc = buildAmapLocation(coords) ?: return
-        for (sink in locationSinks.toList()) {
+        locationSinks.deliver { sink ->
             try {
                 invokeQuietly(sink, "onLocationChanged", loc)
             } catch (_: Throwable) {
             }
         }
+    }
+
+    /** Baidu active pump: one fix per second to captured listeners, mirroring AMap. */
+    private fun startBaiduPump() {
+        if (baiduPumpStarted) return
+        synchronized(this) {
+            if (baiduPumpStarted) return
+            baiduPumpStarted = true
+        }
+        val handler = android.os.Handler(android.os.Looper.getMainLooper())
+        val tick = object : Runnable {
+            override fun run() {
+                try {
+                    pushBaiduTick()
+                } catch (_: Throwable) {
+                } finally {
+                    handler.postDelayed(this, 1000L)
+                }
+            }
+        }
+        handler.post(tick)
+    }
+
+    private fun pushBaiduTick() {
+        if (baiduSinks.isEmpty()) return
+        if (!PacerRuntimeConfig.snapshot().active) return
+        // Dedupe against the SDK's own patched callback, like AMap.
+        if (android.os.SystemClock.elapsedRealtime() - lastBaiduCallbackMs < 1500L) return
+        val coords = baiduCoords(null) ?: return
+        val loc = buildBaiduLocation(coords) ?: return
+        baiduSinks.deliver { sink ->
+            try {
+                invokeQuietly(sink, "onReceiveLocation", loc)
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    /** Builds a BDLocation carrying the current fix, inside the SDK's own loader. */
+    private fun buildBaiduLocation(c: Coords): Any? = try {
+        val loader = c.loader ?: return null
+        val clazz = Class.forName("com.baidu.location.BDLocation", false, loader)
+        val loc = clazz.getConstructor().newInstance()
+        invokeQuietly(loc, "setLatitude", c.lat)
+        invokeQuietly(loc, "setLongitude", c.lon)
+        val fields = currentFields()
+        if (fields != null) {
+            invokeQuietly(loc, "setSpeed", fields.speedMps.toFloat())
+            invokeQuietly(loc, "setRadius", fields.accuracyMeters)
+            invokeQuietly(loc, "setAltitude", fields.altitudeMeters)
+            invokeQuietly(loc, "setDirection", fields.bearingDeg)
+            invokeQuietly(
+                loc,
+                "setTime",
+                SimpleDateFormat(BAIDU_TIME_PATTERN, Locale.US).format(Date(fields.timeMs)),
+            )
+        }
+        // 61 == GPS location type; a fix with a plausible satellite count clears BD's checks.
+        invokeQuietly(loc, "setLocType", 61)
+        invokeQuietly(loc, "setSatelliteNumber", LastSky.current().inView)
+        loc
+    } catch (_: Throwable) {
+        null
     }
 
     fun install(classLoader: ClassLoader) {
@@ -260,13 +340,27 @@ object MapSdkHooker {
                     // changes nothing on the map. Capture is guarded by the excluded-type
                     // rule so a Baidu listener registered on an AMap client is not pushed
                     // an AMapLocation it cannot read.
-                    locationSinks.addIfAbsent(l)
+                    locationSinks.add(l)
                     startPump()
                     hookListenerClass(l.javaClass, "onLocationChanged") { args ->
                         val arg = args.firstOrNull() ?: return@hookListenerClass
                         val c = gcjCoords() ?: return@hookListenerClass
+                        // P1-12: patch the WHOLE fix, not just the coordinate. Leaving speed,
+                        // accuracy, altitude, bearing and time at the SDK's real values makes
+                        // one object describe a fabricated place with a real motion state.
                         invokeQuietly(arg, "setLatitude", c.lat)
                         invokeQuietly(arg, "setLongitude", c.lon)
+                        val fields = currentFields()
+                        if (fields != null) {
+                            invokeQuietly(arg, "setAccuracy", fields.accuracyMeters)
+                            invokeQuietly(arg, "setSpeed", fields.speedMps.toFloat())
+                            invokeQuietly(arg, "setBearing", fields.bearingDeg)
+                            invokeQuietly(arg, "setAltitude", fields.altitudeMeters)
+                            invokeQuietly(arg, "setTime", fields.timeMs)
+                        }
+                        val sky = LastSky.current()
+                        invokeQuietly(arg, "setSatellites", sky.inView)
+                        lastAmapCallbackMs = android.os.SystemClock.elapsedRealtime()
                     }
                 }
                 chain.proceed(chain.args.toTypedArray())
@@ -274,7 +368,7 @@ object MapSdkHooker {
 
             HookUtils.hookAllMethods(clientClass, "unRegisterLocationListener") { chain ->
                 val l = chain.args.firstOrNull()
-                if (l != null) locationSinks.removeAll { it === l }
+                if (l != null) locationSinks.remove(l)
                 chain.proceed(chain.args.toTypedArray())
             }
 
@@ -421,8 +515,30 @@ object MapSdkHooker {
                         val c = baiduCoords(coorTypeOf(arg)) ?: return@hookListenerClass
                         invokeQuietly(arg, "setLatitude", c.lat)
                         invokeQuietly(arg, "setLongitude", c.lon)
+                        // Best-effort full-field patch so the object does not mix a fake place
+                        // with the SDK's real motion state. A setter whose signature differs
+                        // is skipped silently by invokeQuietly; the hooked getters still answer
+                        // the simulated values either way.
+                        val fields = currentFields()
+                        if (fields != null) {
+                            invokeQuietly(arg, "setSpeed", fields.speedMps.toFloat())
+                            invokeQuietly(arg, "setRadius", fields.accuracyMeters)
+                            invokeQuietly(arg, "setAltitude", fields.altitudeMeters)
+                            invokeQuietly(arg, "setDirection", fields.bearingDeg)
+                        }
+                        lastBaiduCallbackMs = android.os.SystemClock.elapsedRealtime()
                     }
+                    // P1-5: capture for the active pump. On a device with no real fix the SDK
+                    // never calls back, so a patch-only layer looks installed and does nothing.
+                    baiduSinks.add(l)
+                    startBaiduPump()
                 }
+                chain.proceed(chain.args.toTypedArray())
+            }
+
+            HookUtils.hookAllMethods(clientClass, "unRegisterLocationListener") { chain ->
+                val l = chain.args.firstOrNull()
+                if (l != null) baiduSinks.remove(l)
                 chain.proceed(chain.args.toTypedArray())
             }
         }

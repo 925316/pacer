@@ -12,6 +12,7 @@ import org.pacer.motion.CoordinatePolicy
 import org.pacer.motion.CoordinateSystem
 import org.pacer.motion.PacePlan
 import org.pacer.motion.RealismToggles
+import org.pacer.motion.RemoteConfig
 import org.pacer.motion.SpeedPlan
 
 object ConfigSync {
@@ -85,6 +86,11 @@ object ConfigSync {
         // simulated while a run is active), so BLE being the odd one out would be the
         // anomaly. A key that is absent means an app build older than the switch.
         PacerRuntimeConfig.mockBluetooth = prefs.getBoolean("mock_bt", true)
+        // Built-in offline remote config (the cloud config's offline equivalent). Parsed once
+        // per config change; an absent/empty key keeps the sane defaults. Hooks read concrete
+        // knobs (sensor rate/noise, first-frame grace, accuracy band) from this, not a server.
+        PacerRuntimeConfig.remoteConfig =
+            RemoteConfig.fromJsonOr(prefs.getString("remote_json", "") ?: "")
         // Every realism switch defaults to ON, matching the engine's own defaults: a run
         // started by an older app build that never wrote these keys must still look like
         // a person rather than a perfect line.

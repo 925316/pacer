@@ -41,11 +41,20 @@ class RouteSimulator(
      * seed through is what makes "same run, same samples" true for the whole fix rather
      * than only for its position.
      */
-    fun simulate(dtSec: Double = 1.0, seed: Long = Random.nextLong()): List<FixSample> {
+    fun simulate(
+        dtSec: Double = 1.0,
+        seed: Long = Random.nextLong(),
+        targetProfile: TargetProfile? = null,
+    ): List<FixSample> {
+        // Both branches below advance a clock by dtSec. The moving branch reaches this via
+        // SpeedProfile.generate's own require, but the stationary branch does not, and a
+        // non-positive step there is `while (t <= 60) { ...; t += dtSec }` - an infinite loop.
+        // Validate once at the shared entry so neither branch can hang a target process.
+        require(dtSec in 0.2..5.0) { "dtSec out of range" }
         // A route whose points all coincide has no distance to cover, and the speed curve
         // refuses to generate one. That state is reachable - two taps on the same spot - and
         // it must produce a standing subject, not an exception on every sensor callback.
-        if (route.totalLengthMeters <= 0.0) return stationary(dtSec, seed)
+        if (route.totalLengthMeters <= 0.0) return maybeGuard(stationary(dtSec, seed), targetProfile)
         val run = Humanizer.simulate(
             config,
             route.totalLengthMeters,
@@ -100,8 +109,66 @@ class RouteSimulator(
                 cadenceSpm = cadence,
             )
         }
+        return maybeGuard(insertDwells(out, dtSec), targetProfile)
+    }
+
+    /**
+     * Inserts standing samples at every waypoint that carries a dwell time (§5-8).
+     *
+     * The subject pauses for `waitSec` at the waypoint and the clock keeps ticking, so the
+     * moving samples after it are pushed later by the accumulated wait. Without this a route
+     * that "waits at the gate" still flows straight through it - the coordinates would never
+     * hold still, which is the whole point of a dwell.
+     *
+     * Dwell samples copy the signal fields of the fix that reached the waypoint (accuracy,
+     * altitude, satellites) rather than advancing the realism stream out of order, and carry
+     * speed 0, cadence 0 and a constant distance so the stop reads as a stop.
+     */
+    private fun insertDwells(samples: List<FixSample>, dtSec: Double): List<FixSample> {
+        if (route.totalWaitSeconds <= 0.0) return samples
+        val waypoints = route.dwellPoints()
+        if (waypoints.isEmpty()) return samples
+        val out = ArrayList<FixSample>(samples.size + 8)
+        var outTime = samples.firstOrNull()?.tSec ?: 0.0
+        var prevDistance = -1.0
+        var wp = 0
+        for (s in samples) {
+            // A waypoint reached at or before this sample, not already dwelled.
+            while (wp < waypoints.size && waypoints[wp].first <= s.distanceMeters + 1e-6) {
+                val (d, w) = waypoints[wp]
+                if (d > prevDistance + 1e-6 && w > 1e-9) {
+                    var emitted = 0.0
+                    while (emitted + 1e-9 < w) {
+                        out += FixSample(
+                            tSec = outTime,
+                            point = route.pointAt(d).first,
+                            speedMps = 0.0,
+                            bearingDeg = out.lastOrNull()?.bearingDeg ?: s.bearingDeg,
+                            distanceMeters = d,
+                            phase = MotionPhase.IDLE,
+                            accuracyMeters = s.accuracyMeters,
+                            altitudeMeters = s.altitudeMeters,
+                            satellites = s.satellites,
+                            signalDropout = false,
+                            cumulativeSteps = s.cumulativeSteps,
+                            cadenceSpm = 0.0,
+                        )
+                        outTime += dtSec
+                        emitted += dtSec
+                    }
+                }
+                wp++
+            }
+            out += s.copy(tSec = outTime)
+            outTime += dtSec
+            prevDistance = s.distanceMeters
+        }
         return out
     }
+
+    /** Applies an optional per-target guard to the produced stream. */
+    private fun maybeGuard(samples: List<FixSample>, profile: TargetProfile?): List<FixSample> =
+        if (profile != null) TargetConstraints.apply(samples, profile) else samples
 
     /**
      * A run that stays at the route's only point.

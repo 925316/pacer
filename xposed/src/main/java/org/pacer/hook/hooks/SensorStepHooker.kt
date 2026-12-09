@@ -122,7 +122,9 @@ object SensorStepHooker {
                     val target = sensor ?: mockSensor(Sensor.TYPE_STEP_COUNTER, classLoader)
                     if (target != null && (target.type == Sensor.TYPE_STEP_COUNTER ||
                             target.type == Sensor.TYPE_STEP_DETECTOR ||
-                            target.type == Sensor.TYPE_ACCELEROMETER)
+                            target.type == Sensor.TYPE_ACCELEROMETER ||
+                            target.type == Sensor.TYPE_GYROSCOPE ||
+                            target.type == Sensor.TYPE_ROTATION_VECTOR)
                     ) {
                         if (!captured.any { it.listener === l && it.sensor?.type == target.type }) {
                             captured.add(CapturedListener(l, target, handler))
@@ -409,6 +411,13 @@ object SensorStepHooker {
                             values[0] = 1.0f
                         Sensor.TYPE_ACCELEROMETER ->
                             if (values.size >= 3) syntheticAccel(values, speed)
+                        // P1-10: a device that "walks" must also turn. Rewrite the gyroscope
+                        // and rotation-vector streams so a still-lying handset is not reported
+                        // as a body moving kilometres with zero angular velocity.
+                        Sensor.TYPE_GYROSCOPE ->
+                            if (values.size >= 3) syntheticGyro(values, speed)
+                        Sensor.TYPE_ROTATION_VECTOR ->
+                            if (values.size >= 4) syntheticRotation(values, speed)
                     }
                 }
             } else if (handle != null && values != null && values.isNotEmpty() &&
@@ -457,6 +466,14 @@ object SensorStepHooker {
                             }
                             Sensor.TYPE_ACCELEROMETER -> if (event.values.size >= 3) {
                                 syntheticAccel(event.values, speed)
+                                event.timestamp = SystemClock.elapsedRealtimeNanos()
+                            }
+                            Sensor.TYPE_GYROSCOPE -> if (event.values.size >= 3) {
+                                syntheticGyro(event.values, speed)
+                                event.timestamp = SystemClock.elapsedRealtimeNanos()
+                            }
+                            Sensor.TYPE_ROTATION_VECTOR -> if (event.values.size >= 4) {
+                                syntheticRotation(event.values, speed)
                                 event.timestamp = SystemClock.elapsedRealtimeNanos()
                             }
                         }
@@ -569,6 +586,32 @@ object SensorStepHooker {
         values[0] = ax.toFloat()
         values[1] = ay.toFloat()
         values[2] = az.toFloat()
+    }
+
+    /** Gyroscope overlay: yaw sway + pitch/roll at cadence, from the shared engine waveform. */
+    fun syntheticGyro(
+        values: FloatArray,
+        speedMps: Double,
+        now: Long = System.currentTimeMillis(),
+    ) {
+        val (gx, gy, gz) = wave.gyroAt(now, cadenceFor(speedMps, now))
+        values[0] = gx.toFloat()
+        values[1] = gy.toFloat()
+        values[2] = gz.toFloat()
+    }
+
+    /**
+     * Rotation-vector overlay: unit quaternion (x, y, z, w) with a swaying heading and a fixed
+     * hand-held pitch. `values[4]` (optional heading accuracy, radians) is set small when present.
+     */
+    fun syntheticRotation(
+        values: FloatArray,
+        speedMps: Double,
+        now: Long = System.currentTimeMillis(),
+    ) {
+        val q = wave.rotationAt(now, cadenceFor(speedMps, now))
+        for (i in 0 until minOf(4, values.size)) values[i] = q[i]
+        if (values.size >= 5) values[4] = 0.05f
     }
 
     /**

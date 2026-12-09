@@ -18,31 +18,52 @@ package org.pacer.motion
  */
 object RouteJson {
 
-    /** Encodes [points] as `[[lat,lon],...]`. Rejects non-finite coordinates. */
-    fun encode(points: List<GeoPoint>): String {
-        val sb = StringBuilder(points.size * 24 + 2)
+    /**
+     * One decoded waypoint: a coordinate plus an optional dwell time (seconds) spent there.
+     * [waitSec] is 0 for a plain `[lat,lon]` point.
+     */
+    data class RouteWaypoint(val point: GeoPoint, val waitSec: Double)
+
+    /**
+     * Encodes [points] as `[[lat,lon],...]`, or as `[[lat,lon,wait],...]` when [waits] holds
+     * a non-zero dwell for any point. With no dwell the output is byte-for-byte the old form,
+     * so existing routes and exact-string tests are unchanged. Rejects non-finite coordinates.
+     */
+    fun encode(points: List<GeoPoint>, waits: List<Double>? = null): String {
+        val includeWait = waits != null && waits.any { it != 0.0 }
+        val sb = StringBuilder(points.size * 28 + 2)
         sb.append('[')
         for (i in points.indices) {
             if (i > 0) sb.append(',')
             val p = points[i]
             require(p.lat.isFinite() && p.lon.isFinite()) { "route point must be finite" }
-            sb.append('[').append(p.lat).append(',').append(p.lon).append(']')
+            sb.append('[').append(p.lat).append(',').append(p.lon)
+            if (includeWait) {
+                val w = waits!!.getOrElse(i) { 0.0 }
+                sb.append(',').append(if (w.isFinite() && w > 0.0) w else 0.0)
+            }
+            sb.append(']')
         }
         sb.append(']')
         return sb.toString()
     }
 
     /**
-     * Decodes `[[lat,lon],...]`, tolerating surrounding and internal whitespace.
+     * Decodes `[[lat,lon],...]` (or `[[lat,lon,wait],...]`), returning just the points.
      *
      * @throws IllegalArgumentException when the text is not exactly one array of
-     * two-number arrays (trailing content, wrong nesting and bad numbers all fail).
+     * two-or-three-number arrays (trailing content, wrong nesting and bad numbers all fail).
      */
-    fun decode(text: String): List<GeoPoint> {
+    fun decode(text: String): List<GeoPoint> = parse(text).map { it.point }
+
+    /** Decodes the waypoints, preserving the optional per-point dwell time. */
+    fun decodeWaypoints(text: String): List<RouteWaypoint> = parse(text)
+
+    private fun parse(text: String): List<RouteWaypoint> {
         val scanner = Scanner(text)
         scanner.skipWhitespace()
         scanner.expect('[')
-        val out = ArrayList<GeoPoint>()
+        val out = ArrayList<RouteWaypoint>()
         scanner.skipWhitespace()
         if (scanner.peek() == ']') {
             scanner.next()
@@ -60,8 +81,16 @@ object RouteJson {
             scanner.skipWhitespace()
             val lon = scanner.number()
             scanner.skipWhitespace()
+            // Optional third element: dwell seconds at this waypoint.
+            var wait = 0.0
+            if (scanner.peek() == ',') {
+                scanner.next()
+                scanner.skipWhitespace()
+                wait = scanner.number()
+            }
+            scanner.skipWhitespace()
             scanner.expect(']')
-            out.add(GeoPoint(lat, lon))
+            out.add(RouteWaypoint(GeoPoint(lat, lon), if (wait.isFinite() && wait > 0.0) wait else 0.0))
             scanner.skipWhitespace()
             when (scanner.peek()) {
                 ',' -> scanner.next()

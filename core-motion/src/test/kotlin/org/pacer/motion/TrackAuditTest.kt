@@ -194,6 +194,17 @@ class TrackAuditTest {
     }
 
     @Test
+    fun `equal timestamps do not trigger monotonic_time`() {
+        // Batched/coalesced fix streams can repeat a timestamp; that is not a backwards jump.
+        val out = (0 until 5).map { i ->
+            fix(t = if (i < 3) i.toDouble() else 2.0, lat = i * 1e-4, lon = 0.0, speed = 1.0, dist = i * 1.0)
+        }
+        val f = finding(TrackAudit.audit(out), "monotonic_time")
+        assertTrue("monotonic_time missing", f != null)
+        assertEquals(0.0, f!!.score, 1e-9)
+    }
+
+    @Test
     fun `decreasing timestamps trigger monotonic_time`() {
         val out = listOf(
             fix(t = 0.0, lat = 0.0, lon = 0.0, speed = 1.0, dist = 0.0),

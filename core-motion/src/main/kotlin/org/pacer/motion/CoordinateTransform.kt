@@ -70,6 +70,11 @@ object CoordinateTransform {
      * accept in a track, which is why the round trip is pinned by a test with real numbers.
      */
     fun gcj02ToBd09(p: GeoPoint): GeoPoint {
+        // Outside China BD-09 has no meaning and the offset must not be applied: the
+        // rotation below is unconditional, so without this guard a foreign point came back
+        // shifted by ~800 m, contradicting CoordinatePolicy.convert's "identity outside
+        // China" contract. Mirrors the guard already present in wgs84ToGcj02/gcj02ToWgs84.
+        if (outOfChina(p.lat, p.lon)) return p
         val z = sqrt(p.lon * p.lon + p.lat * p.lat) + 0.00002 * sin(p.lat * PI * 3000.0 / 180.0)
         val theta = kotlin.math.atan2(p.lat, p.lon) + 0.000003 * cos(p.lon * PI * 3000.0 / 180.0)
         return GeoPoint(z * sin(theta) + 0.006, z * cos(theta) + 0.0065)
@@ -106,6 +111,9 @@ object CoordinateTransform {
      * outside-China branch to worry about.
      */
     fun bd09ToGcj02(p: GeoPoint): GeoPoint {
+        // Symmetric guard to gcj02ToBd09: an out-of-China point was never offset on the
+        // forward path, so the inverse must leave it alone too, or the round trip drifts.
+        if (outOfChina(p.lat, p.lon)) return p
         val x = p.lon - 0.0065
         val y = p.lat - 0.006
         val z = sqrt(x * x + y * y) - 0.00002 * sin(y * PI * 3000.0 / 180.0)

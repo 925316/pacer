@@ -240,5 +240,8 @@ class PacerHook : XposedModule() {
                 "steps=${cfg.enableStepSimulation}",
         )
         PacerLog.i(HookStatus.summary())
+        // §5-9: the same report in a parseable form, so a device test / tool can read the
+        // per-process install state as JSON instead of scraping the summary line.
+        PacerLog.i(HookStatus.json())
     }
 }

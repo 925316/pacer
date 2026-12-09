@@ -220,7 +220,11 @@ class Bd09Grid(
      */
     override fun tile(pixel: PixelPoint): TileRef {
         val base = screenOrderTile(PixelPoint(pixel.x, -pixel.y))
-        return TileRef(base.x, base.y, base.insideX, TileGrid.TILE_SIZE - base.insideY)
+        // insideY is in [0, TILE_SIZE); TILE_SIZE - 0 is TILE_SIZE, one past the last valid
+        // pixel column/row. Wrap it back into range so a pixel exactly on a tile edge does
+        // not produce an out-of-bounds inside-offset.
+        val insideY = (TileGrid.TILE_SIZE - base.insideY) % TileGrid.TILE_SIZE
+        return TileRef(base.x, base.y, base.insideX, insideY)
     }
 
     /** BD-09 latitude/longitude to BD09MC metres. */

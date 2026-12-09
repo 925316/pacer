@@ -11,11 +11,20 @@
 package org.pacer.hook.hooks
 
 import org.pacer.motion.SatelliteStatus
+import org.pacer.motion.SkyCatalog
 
 object LastSky {
 
     /** Before anything has been built: a plausible mid-latitude sky. */
     @Volatile private var status: SatelliteStatus = SatelliteStatus.withFix(11, 9)
+
+    /**
+     * The full sky most recently built, or null before the first fix. Kept so the NMEA
+     * stream and (later) the GnssStatus patch can publish the exact same satellites the
+     * Location extras count - azimuth, elevation, C/N0 and all - rather than inventing a
+     * second sky that disagrees.
+     */
+    @Volatile private var sky: SkyCatalog? = null
 
     /** Length of the shortest indexed array in the real status; 0 until learned. */
     @Volatile private var capacity = 0
@@ -32,6 +41,16 @@ object LastSky {
         status = next
         return next
     }
+
+    /** Publishes a full sky and its derived counts together, so the two cannot diverge. */
+    @Synchronized
+    fun publishSky(catalog: SkyCatalog): SatelliteStatus {
+        sky = catalog
+        return publish(catalog.inView, catalog.usedInFix)
+    }
+
+    /** The last published sky, or null before the first fix. */
+    fun currentSky(): SkyCatalog? = sky
 
     fun current(): SatelliteStatus = status
 

@@ -33,18 +33,41 @@ object TencentLocationHooker {
     /** Concrete listener classes already hooked, so each is hooked once. */
     private val hookedListeners = ConcurrentHashMap<Class<*>, Boolean>()
 
+    /** Captured listener instances for the active pump (per-sink cancellation gate, §5-10). */
+    private val sinks = org.pacer.motion.SinkRegistry<Any>()
+
+    @Volatile private var pumpStarted = false
+
+    /** When the SDK's own callback last fired (for pump de-duplication). */
+    @Volatile private var lastCallbackMs = 0L
+
+    @Volatile private var managerLoader: ClassLoader? = null
+
+    @Volatile private var locationInterface: Class<*>? = null
+
     fun install(classLoader: ClassLoader) {
         val manager =
             HookUtils.findClassIfExists("com.tencent.map.geolocation.TencentLocationManager", classLoader)
                 ?: return
+        managerLoader = classLoader
 
         HookUtils.hookAllMethods(manager, "requestLocationUpdates") { chain ->
-            if (PacerRuntimeConfig.snapshot().active) {
-                for (arg in chain.args) {
-                    if (arg != null && implementsByName(arg.javaClass, LISTENER_FQN)) {
-                        hookListener(arg.javaClass)
-                    }
+            // P1-5: capture the listener instance regardless of run state, so the active pump
+            // below can push a fix even when the SDK (on a device with no real GNSS) never
+            // calls back on its own. hookListener() itself patches only while active.
+            for (arg in chain.args) {
+                if (arg != null && implementsByName(arg.javaClass, LISTENER_FQN)) {
+                    hookListener(arg.javaClass)
+                    sinks.add(arg)
+                    startPump()
                 }
+            }
+            chain.proceed(chain.args.toTypedArray())
+        }
+
+        HookUtils.hookAllMethods(manager, "removeUpdates") { chain ->
+            for (arg in chain.args) {
+                if (arg != null) sinks.remove(arg)
             }
             chain.proceed(chain.args.toTypedArray())
         }
@@ -58,15 +81,100 @@ object TencentLocationHooker {
         PacerLog.i("tencent location hooks installed")
     }
 
+    /** One fix per second to captured listeners while a run is active. */
+    private fun startPump() {
+        if (pumpStarted) return
+        synchronized(this) {
+            if (pumpStarted) return
+            pumpStarted = true
+        }
+        val handler = android.os.Handler(android.os.Looper.getMainLooper())
+        val tick = object : Runnable {
+            override fun run() {
+                try {
+                    pushTick()
+                } catch (_: Throwable) {
+                } finally {
+                    handler.postDelayed(this, 1000L)
+                }
+            }
+        }
+        handler.post(tick)
+    }
+
+    private fun pushTick() {
+        if (sinks.isEmpty()) return
+        if (!PacerRuntimeConfig.snapshot().active) return
+        // De-dupe against the SDK's own callback, like AMap/Baidu.
+        if (android.os.SystemClock.elapsedRealtime() - lastCallbackMs < 1500L) return
+        val iface = loadLocationInterface() ?: return
+        val fake = fakeLocation(iface) ?: return
+        sinks.deliver { sink ->
+            try {
+                HookUtils.callMethod(sink, "onLocationChanged", fake, 0, "")
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun loadLocationInterface(): Class<*>? {
+        locationInterface?.let { return it }
+        val loader = managerLoader ?: return null
+        return try {
+            Class.forName(LOCATION_FQN, false, loader).also { locationInterface = it }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    /**
+     * A TencentLocation proxy built WITHOUT a real object, for the pump (there is no real fix
+     * to wrap when the device has no receiver). Spoofed accessors answer the simulated values;
+     * every other method returns a type-appropriate zero so the app never sees a null that
+     * would crash it.
+     */
+    private fun fakeLocation(iface: Class<*>): Any? = try {
+        Proxy.newProxyInstance(
+            iface.classLoader,
+            arrayOf(iface),
+            InvocationHandler { _, method, _ ->
+                when (method.name) {
+                    "equals" -> false
+                    "hashCode" -> System.identityHashCode(iface)
+                    "toString" -> "PacerTencentLocation"
+                    else -> spoofed(method) ?: defaultValue(method.returnType)
+                }
+            },
+        )
+    } catch (t: Throwable) {
+        PacerLog.w("tencent-pump", t)
+        null
+    }
+
+    private fun defaultValue(rt: Class<*>): Any? = when {
+        rt == java.lang.Void.TYPE -> null
+        rt == java.lang.Boolean.TYPE -> false
+        rt == java.lang.Byte.TYPE -> 0.toByte()
+        rt == java.lang.Short.TYPE -> 0.toShort()
+        rt == java.lang.Integer.TYPE -> 0
+        rt == java.lang.Long.TYPE -> 0L
+        rt == java.lang.Float.TYPE -> 0f
+        rt == java.lang.Double.TYPE -> 0.0
+        rt == java.lang.String::class.java || rt == java.lang.CharSequence::class.java -> ""
+        else -> null
+    }
+
     private fun hookListener(clazz: Class<*>) {
         if (hookedListeners.putIfAbsent(clazz, true) != null) return
         // onLocationChanged(TencentLocation, int, String) on the concrete class.
         HookUtils.hookAllMethods(clazz, "onLocationChanged") { chain ->
             val args = chain.args.toTypedArray()
             val index = args.indexOfFirst { it != null && implementsByName(it.javaClass, LOCATION_FQN) }
-            if (index >= 0) {
+            if (index >= 0 && PacerRuntimeConfig.snapshot().active) {
                 val replacement = proxyFor(args[index])
                 if (replacement != null) args[index] = replacement
+                // A real (patched) callback fired: the pump skips its own delivery this round.
+                lastCallbackMs = android.os.SystemClock.elapsedRealtime()
             }
             chain.proceed(args)
         }

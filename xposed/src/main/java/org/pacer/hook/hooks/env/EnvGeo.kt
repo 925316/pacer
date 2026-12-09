@@ -81,9 +81,16 @@ object EnvGeo {
     fun sessionSeed(startTimestampMs: Long): Long =
         if (startTimestampMs > 0L) startTimestampMs else 0x50414345525F5345L
 
-    /** True when the runtime exposes a plausible simulated fix. */
+    /**
+     * True when the runtime exposes a plausible simulated fix.
+     *
+     * The "unset" sentinel is the exact pair (0.0, 0.0) - Null Island - not "either
+     * component is zero". Using `lat != 0 && lon != 0` rejected every legal point on the
+     * equator (lat == 0) or the prime meridian (lon == 0) and silently turned the whole
+     * virtual WiFi/cell/BLE environment off there.
+     */
     fun hasFix(latitude: Double, longitude: Double): Boolean =
-        latitude != 0.0 && longitude != 0.0
+        latitude != 0.0 || longitude != 0.0
 
     /** Equirectangular ground distance in meters; accurate enough at city scale. */
     fun metersBetween(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
@@ -187,12 +194,84 @@ object EnvGeo {
      * either generator.
      */
     fun apMacForSeed(seed: Long): String {
-        val rng = Rng(mix64(seed))
-        val bytes = ByteArray(6)
-        AP_OUIS[rng.nextInt(AP_OUIS.size)].copyInto(bytes, 0)
-        for (i in 3..5) bytes[i] = rng.nextInt(256).toByte()
-        return mac(bytes)
+        var s = seed
+        repeat(4) {
+            val rng = Rng(mix64(s))
+            val bytes = ByteArray(6)
+            AP_OUIS[rng.nextInt(AP_OUIS.size)].copyInto(bytes, 0)
+            for (i in 3..5) bytes[i] = rng.nextInt(256).toByte()
+            val candidate = mac(bytes)
+            if (isValidBssid(candidate)) return candidate
+            s = s xor 0x9E3779B97F4A7C15uL.toLong()
+        }
+        // Every OUI in AP_OUIS is globally administered and off the blacklist, so the loop
+        // returns on its first pass; this is a structural guarantee should the table change.
+        return mac(
+            byteArrayOf(
+                0x00, 0x1A, 0x11,
+                ((seed ushr 16) and 0xFF).toByte(),
+                ((seed ushr 8) and 0xFF).toByte(),
+                (seed and 0xFF).toByte(),
+            ),
+        )
     }
+
+    /**
+     * Addresses no honest access point announces: the all-zero / all-ones sentinels, the
+     * station placeholder, and the OUI blocks of common hypervisors and container bridges.
+     * Detection that only has to string-match the BSSID list catches these instantly, so
+     * both generators refuse to emit them.
+     */
+    private val BLACKLISTED_BSSID_PREFIXES = arrayOf(
+        "00:00:00", "ff:ff:ff", "02:00:00",
+        "00:05:69", "00:0c:29", "00:1c:14", "00:50:56", // VMware
+        "08:00:27", "0a:00:27", // VirtualBox
+        "00:15:5d", // Hyper-V
+        "00:16:3e", // Xen
+        "00:1c:42", // Parallels
+        "02:42:ac", "02:42:", // Docker bridge
+    )
+
+    /**
+     * True when [mac] is a well-formed, globally administered, non-blacklisted BSSID.
+     *
+     * A real AP's address is unicast and global; the locally administered bit is set only by
+     * software (or our own [macForSeed] for personal-area devices), so a scan list of
+     * locally-administered BSSIDs is a fabricator tell.
+     */
+    fun isValidBssid(mac: String): Boolean {
+        val lower = mac.lowercase()
+        val parts = lower.split(':')
+        if (parts.size != 6) return false
+        if (parts.any { it.length != 2 || it.any { c -> c !in HEX } }) return false
+        val first = parts[0].toIntOrNull(16) ?: return false
+        if ((first and 0x01) != 0) return false // multicast
+        if ((first and 0x02) != 0) return false // locally administered; APs are global
+        if (lower == "00:00:00:00:00:00" || lower == "ff:ff:ff:ff:ff:ff") return false
+        return BLACKLISTED_BSSID_PREFIXES.none { lower.startsWith(it) }
+    }
+
+    /** Placeholder strings an SSID must never be reported as. */
+    fun isPlaceholderSsid(ssid: String): Boolean {
+        val s = ssid.trim().lowercase()
+        return s == "<unknown ssid>" || s == "<unknown>" || s == "unknown" || s == "0x" || s == "<hidden ssid>"
+    }
+
+    /**
+     * A non-placeholder SSID for [bssid]. Keeps a real, non-placeholder [ssid]; otherwise
+     * derives a stable vendor-style name so a getter never has to fall back to
+     * "<unknown ssid>" (which a detector treats as the mock tell this app exists to avoid).
+     */
+    fun visibleSsid(ssid: String, bssid: String): String {
+        if (ssid.isNotEmpty() && !isPlaceholderSsid(ssid)) return ssid
+        val h = mix64(bssid.hashCode().toLong() xor 0x535349445F53414CL) // "SSID_SAL"
+        return SSID_FALLBACK_PREFIXES[((h ushr 33).toInt() and 0x7FFFFFFF) % SSID_FALLBACK_PREFIXES.size] +
+            hex4((h ushr 16).toInt())
+    }
+
+    private val SSID_FALLBACK_PREFIXES = listOf(
+        "TP-LINK_", "HUAWEI-", "Xiaomi_", "CMCC-", "ChinaNet-", "MERCURY_",
+    )
 
     /** Vendor prefixes common in consumer routers; any real OUI block would do. */
     private val AP_OUIS: Array<ByteArray> = arrayOf(

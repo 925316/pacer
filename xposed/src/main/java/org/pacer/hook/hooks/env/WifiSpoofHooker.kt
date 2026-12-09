@@ -219,7 +219,7 @@ object WifiSpoofHooker {
         val out = ArrayList<Any>(aps.size)
         aps.forEachIndexed { index, ap ->
             val config = WifiFabricator.newInstance(configClass, template) ?: return@forEachIndexed
-            HookUtils.setFieldQuietly(config, "SSID", EnvGeo.quoteSsid(ap.ssid))
+            HookUtils.setFieldQuietly(config, "SSID", EnvGeo.quoteSsid(EnvGeo.visibleSsid(ap.ssid, ap.bssid)))
             HookUtils.setFieldQuietly(config, "BSSID", ap.bssid.uppercase())
             HookUtils.setFieldQuietly(config, "networkId", index)
             HookUtils.setFieldQuietly(config, "status", 1) // ENABLED
@@ -238,7 +238,7 @@ object WifiSpoofHooker {
         val wifiInfo = HookUtils.findClassIfExists("android.net.wifi.WifiInfo", classLoader) ?: return
 
         val stringGetters = mapOf<String, (FakeRadioEnvironment.WifiAp) -> String>(
-            "getSSID" to { if (it.ssid.isEmpty()) UNKNOWN_SSID else EnvGeo.quoteSsid(it.ssid) },
+            "getSSID" to { EnvGeo.quoteSsid(EnvGeo.visibleSsid(it.ssid, it.bssid)) },
             "getBSSID" to { it.bssid },
             // getMacAddress is the STATION address, not the access point's. Android
             // has hidden it behind this exact placeholder since 6.0, so returning
@@ -320,6 +320,4 @@ object WifiSpoofHooker {
     } catch (_: Throwable) {
         null
     }
-
-    private const val UNKNOWN_SSID = "<unknown ssid>"
 }

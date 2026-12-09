@@ -83,6 +83,20 @@ class CoordinatePolicyTest {
     }
 
     @Test
+    fun `BD-09 outside China is also an identity`() {
+        // Regression: gcj02ToBd09 used to rotate unconditionally, so a foreign point came back
+        // shifted ~800 m through CoordinatePolicy.convert(..., BD09), contradicting the
+        // "outside China is identity" contract. Both directions must now be identities.
+        val london = GeoPoint(51.5074, -0.1278)
+        val bd = CoordinatePolicy.convert(london, CoordinateSystem.BD09)
+        assertEquals(london.lat, bd.lat, 1e-9)
+        assertEquals(london.lon, bd.lon, 1e-9)
+        val back = CoordinateTransform.bd09ToWgs84(london)
+        assertEquals(london.lat, back.lat, 1e-9)
+        assertEquals(london.lon, back.lon, 1e-9)
+    }
+
+    @Test
     fun `the override table round-trips through its text form`() {
         val text = "com.a.app=GCJ02;com.b.app=WGS84;com.c=BD09"
         val parsed = CoordinatePolicy.parse(text)

@@ -116,4 +116,44 @@ class SensorWaveGeneratorTest {
         val afterBackwards = live.at(9_000L, cadenceSpm = 170.0)
         assertTrue(kotlin.math.abs(afterBackwards.third) <= SensorWaveGenerator.Z_AMPLITUDE + SensorWaveGenerator.JITTER)
     }
+
+    // --- gait shaping (harmonic content, intensity scaling, forward axis) ----------------
+
+    @Test
+    fun `gait folds a second harmonic into the vertical axis`() {
+        val rng = kotlin.random.Random(1)
+        // At phase pi/2 the fundamental peaks but sin(2*phase)=0, so a shaped wave reads
+        // 0.72 * amplitude instead of the full amplitude a pure sine would show.
+        val azAtPeak = SensorWaveGenerator.axes(kotlin.math.PI / 2, rng, jitter = 0.0).third
+        assertEquals(SensorWaveGenerator.VERT_FUNDAMENTAL * SensorWaveGenerator.Z_AMPLITUDE, azAtPeak, 1e-9)
+        // At phase 0 every harmonic term is zero.
+        assertEquals(0.0, SensorWaveGenerator.axes(0.0, rng, jitter = 0.0).third, 1e-9)
+    }
+
+    @Test
+    fun `gait intensity scales the bounce and yields zero at rest`() {
+        val rng = kotlin.random.Random(2)
+        val full = SensorWaveGenerator.axes(kotlin.math.PI / 2, rng, jitter = 0.0, intensity = 1.0).third
+        val half = SensorWaveGenerator.axes(kotlin.math.PI / 2, rng, jitter = 0.0, intensity = 0.5).third
+        val none = SensorWaveGenerator.axes(kotlin.math.PI / 2, rng, jitter = 0.0, intensity = 0.0)
+        assertEquals(full / 2, half, 1e-9)
+        assertEquals(0.0, none.first, 1e-9)
+        assertEquals(0.0, none.second, 1e-9)
+        assertEquals(0.0, none.third, 1e-9)
+    }
+
+    @Test
+    fun `gait adds a forward acceleration component`() {
+        val rng = kotlin.random.Random(3)
+        // Forward axis is sin(2*phase); it peaks at phase pi/4.
+        val ax = SensorWaveGenerator.axes(kotlin.math.PI / 4, rng, jitter = 0.0, intensity = 1.0).first
+        assertEquals(SensorWaveGenerator.FORWARD_ACCEL, ax, 1e-9)
+    }
+
+    @Test
+    fun `gait intensity rises with speed`() {
+        assertEquals(0.0, SensorWaveGenerator.intensityFromSpeed(0.0), 1e-9)
+        assertTrue(SensorWaveGenerator.intensityFromSpeed(3.0) > SensorWaveGenerator.intensityFromSpeed(1.0))
+        assertEquals(1.0, SensorWaveGenerator.intensityFromSpeed(10.0), 1e-9)
+    }
 }

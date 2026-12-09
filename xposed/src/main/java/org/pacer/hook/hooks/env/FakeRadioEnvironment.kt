@@ -6,7 +6,21 @@
 // No database or platform service is consulted.
 package org.pacer.hook.hooks.env
 
+import org.pacer.motion.RadioEnvironment
+import org.pacer.motion.ScannedAp
+
 object FakeRadioEnvironment {
+
+    /**
+     * An optional imported real-world survey (§5-7). When set and non-empty, scans answer
+     * from the surveyed access points (IDW-interpolated by the core data layer) instead of
+     * the synthetic grid. Null by default, so nothing changes until a survey is imported.
+     */
+    @Volatile private var imported: RadioEnvironment? = null
+
+    fun setImported(env: RadioEnvironment?) {
+        imported = env
+    }
 
     /** Grid pitch used to place candidate access points. */
     private const val AP_GRID_METERS = 150.0
@@ -132,6 +146,12 @@ object FakeRadioEnvironment {
         sessionSeed: Long,
         nowMs: Long,
     ): List<WifiAp> {
+        // A surveyed environment, when present and in range, wins over the synthetic grid:
+        // the SSIDs/BSSIDs that actually exist here are more realistic than generated ones.
+        imported?.takeIf { !it.isEmpty() }?.let { env ->
+            val hits = env.scan(latitude, longitude)
+            if (hits.isNotEmpty()) return hits.take(MAX_SCAN_RESULTS).map { toWifiAp(it) }
+        }
         val latSpan = EnvGeo.metersToLatDegrees(AP_GRID_METERS)
         val lonSpan = EnvGeo.metersToLonDegrees(latitude, AP_GRID_METERS)
         val cellY = EnvGeo.gridIndex(latitude, latSpan)
@@ -272,6 +292,53 @@ object FakeRadioEnvironment {
         }
         out.sortWith(compareByDescending<Beacon> { it.rssi })
         return if (out.size > MAX_BEACONS) ArrayList(out.subList(0, MAX_BEACONS)) else out
+    }
+
+    /**
+     * Turns an imported scan hit into a full [WifiAp], filling the radio fields the survey
+     * does not carry (band/channel/width/standard/link speed) deterministically from the
+     * BSSID so the same real AP always reports the same radio traits.
+     */
+    private fun toWifiAp(hit: ScannedAp): WifiAp {
+        val seed = EnvGeo.mix64(hit.bssid.hashCode().toLong() xor 0x5EEDL)
+        val rng = EnvGeo.Rng(seed)
+        val band24 = rng.nextInt(100) < 55
+        val channel = if (band24) {
+            WIFI_24_CHANNELS[rng.nextInt(WIFI_24_CHANNELS.size)]
+        } else {
+            WIFI_5_CHANNELS[rng.nextInt(WIFI_5_CHANNELS.size)]
+        }
+        val frequency = if (band24) 2412 + 5 * (channel - 1) else 5000 + 5 * channel
+        val channelWidth = if (band24) {
+            if (rng.nextInt(4) == 0) 40 else 20
+        } else {
+            WIFI_5_WIDTHS[rng.nextInt(WIFI_5_WIDTHS.size)]
+        }
+        val wifiStandard = if (band24) {
+            if (rng.nextInt(3) == 0) 6 else 4
+        } else {
+            if (rng.nextInt(2) == 0) 6 else 5
+        }
+        val linkSpeed = if (band24) {
+            WIFI_24_LINK_SPEEDS[rng.nextInt(WIFI_24_LINK_SPEEDS.size)]
+        } else {
+            WIFI_5_LINK_SPEEDS[rng.nextInt(WIFI_5_LINK_SPEEDS.size)]
+        }
+        val level = hit.level.coerceIn(-95, -28)
+        return WifiAp(
+            ssid = hit.ssid,
+            bssid = hit.bssid.uppercase(),
+            level = level,
+            baseLevel = level,
+            frequency = frequency,
+            capabilities = rng.pick(CAPABILITIES),
+            wifiStandard = wifiStandard,
+            centerFreq0 = if (channelWidth == 80) frequency + 30 else frequency,
+            centerFreq1 = 0,
+            channelWidth = channelWidth,
+            linkSpeedMbps = linkSpeed,
+            networkId = -1,
+        )
     }
 
     private fun buildAp(seed: Long, distance: Double, rng: EnvGeo.Rng, nowMs: Long): WifiAp {

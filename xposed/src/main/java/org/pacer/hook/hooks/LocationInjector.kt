@@ -20,6 +20,7 @@ import org.pacer.motion.CoordinateSystem
 import org.pacer.motion.GeoPoint
 import org.pacer.motion.GeoMath
 import org.pacer.motion.SatelliteStatus
+import org.pacer.motion.SatelliteCatalog
 import org.pacer.motion.SignalRealism
 import org.pacer.motion.PositionJitter
 import java.util.concurrent.Executor
@@ -204,19 +205,71 @@ object LocationInjector {
             }
         }
         HookUtils.hookAllMethods(lm, "isProviderEnabled") { chain ->
+            val cfg = PacerRuntimeConfig.snapshot()
             val name = chain.args.firstOrNull() as? String
-            if (PacerRuntimeConfig.snapshot().active && name != null &&
-                org.pacer.motion.AntiDetectionPolicy.isHiddenTestProvider(name)
-            ) {
-                return@hookAllMethods false
+            if (cfg.active && name != null) {
+                // A hidden test provider is reported disabled (it should not exist at all);
+                // the three real providers the injected fix rides on are reported enabled even
+                // if the underlying radio is off, because a device showing a fix from a
+                // disabled provider is the contradiction a detector looks for.
+                if (org.pacer.motion.AntiDetectionPolicy.isHiddenTestProvider(name)) {
+                    return@hookAllMethods false
+                }
+                if (name == LocationManager.GPS_PROVIDER ||
+                    name == LocationManager.NETWORK_PROVIDER ||
+                    name == LocationManager.PASSIVE_PROVIDER ||
+                    name == FUSED_PROVIDER
+                ) {
+                    return@hookAllMethods true
+                }
             }
             chain.proceed(chain.args.toTypedArray())
+        }
+
+        // getBestProvider: with test providers present the real implementation can name one of
+        // them. When a run is active the fix is served as GPS, so answer with that provider -
+        // which isProviderEnabled above reports enabled - instead of leaking a fake name.
+        HookUtils.hookAllMethods(lm, "getBestProvider") { chain ->
+            if (PacerRuntimeConfig.snapshot().active) {
+                return@hookAllMethods LocationManager.GPS_PROVIDER
+            }
+            chain.proceed(chain.args.toTypedArray())
+        }
+
+        // isLocationEnabled: the master toggle. A device reporting a fix while its location
+        // master switch is off is another single-bit tell.
+        HookUtils.hookAllMethods(lm, "isLocationEnabled") { chain ->
+            if (PacerRuntimeConfig.snapshot().active) {
+                return@hookAllMethods true
+            }
+            chain.proceed(chain.args.toTypedArray())
+        }
+
+        // requestSingleUpdate: one-shot delivery. Streaming is handled by RouteReplayHooker;
+        // a one-shot request during a run would otherwise hand the caller the real fix. If a
+        // LocationListener is present, deliver the same fabricated fix on its Looper and never
+        // register with the platform (nothing to unregister). PendingIntent one-shots fall
+        // through to the real path, the accepted limitation noted for PendingIntent delivery.
+        HookUtils.hookAllMethods(lm, "requestSingleUpdate") { chain ->
+            val cfg = PacerRuntimeConfig.snapshot()
+            if (!cfg.active) return@hookAllMethods chain.proceed(chain.args.toTypedArray())
+            val listener = chain.args.firstOrNull { it is android.location.LocationListener }
+                as? android.location.LocationListener
+            val provider = chain.args.firstOrNull { it is String } as? String
+            val fake = fakeIfActive(provider ?: LocationManager.GPS_PROVIDER)
+            if (listener == null || fake == null) {
+                return@hookAllMethods chain.proceed(chain.args.toTypedArray())
+            }
+            val looper = chain.args.firstOrNull { it is android.os.Looper } as? android.os.Looper
+            val deliver = Runnable { listener.onLocationChanged(fake) }
+            if (looper != null) android.os.Handler(looper).post(deliver) else deliver.run()
+            null
         }
     }
 
     private fun fakeIfActive(provider: String?): Location? {
         val cfg = PacerRuntimeConfig.snapshot()
-        if (!cfg.active || cfg.latitude == 0.0 || cfg.longitude == 0.0) return null
+        if (!cfg.active || (cfg.latitude == 0.0 && cfg.longitude == 0.0)) return null
         return buildLocation(provider ?: LocationManager.GPS_PROVIDER, cfg, nowNanos = SystemClock.elapsedRealtimeNanos())
     }
 
@@ -331,9 +384,16 @@ object LocationInjector {
         location.time = System.currentTimeMillis()
         if (Build.VERSION.SDK_INT >= 17) location.elapsedRealtimeNanos = nowNanos
         // One publication for every interface that describes the sky: the extras on
-        // this fix and the GnssStatus patch read the same numbers. Publishing also
-        // caps them to what the real status has proved its arrays can list.
-        val sky = LastSky.publish(inView = satellites + IN_VIEW_MARGIN, usedInFix = satellites)
+        // this fix, the NMEA sentence stream and the GnssStatus patch read the same sky.
+        // Build the full catalog here (with an exact used-in-fix count equal to the number
+        // GGA/extras claim) so the satellite list cannot disagree with those counts.
+        val skyCatalog = SatelliteCatalog.build(
+            seed = EnvGeo.sessionSeed(cfg.startTimestamp),
+            targetCount = satellites + IN_VIEW_MARGIN,
+            tSec = elapsedSec,
+            usedInFixTarget = satellites,
+        )
+        val sky = LastSky.publishSky(skyCatalog)
         targetAccuracy = accuracy
         targetBearing = bearing
         targetSpeed = speed.toFloat()
@@ -403,7 +463,7 @@ object LocationInjector {
     private fun align(location: Location?): Location? {
         if (location == null) return null
         val cfg = PacerRuntimeConfig.snapshot()
-        if (!cfg.active || cfg.latitude == 0.0 || cfg.longitude == 0.0) return null
+        if (!cfg.active || (cfg.latitude == 0.0 && cfg.longitude == 0.0)) return null
         if (!isSystemFix(location.provider)) return null
 
         refreshTarget()

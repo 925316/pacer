@@ -40,6 +40,11 @@ object PolylineSimplify {
         val abx = bx - ax
         val aby = by - ay
         val area = kotlin.math.abs(ax * by - ay * bx)
-        return area / kotlin.math.sqrt(abx * abx + aby * aby) // not perfect but scale-invariant enough for threshold
+        val abLen = kotlin.math.sqrt(abx * abx + aby * aby)
+        // A closed polyline's first and last points coincide, so the chord is a point and
+        // the perpendicular formula is 0/0 -> NaN, which made maxDist stay 0 and collapsed
+        // the simplification to two identical endpoints. Degenerate chord = distance to a.
+        if (abLen <= 1e-9) return kotlin.math.sqrt(ax * ax + ay * ay)
+        return area / abLen // not perfect but scale-invariant enough for threshold
     }
 }

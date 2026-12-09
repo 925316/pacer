@@ -1,6 +1,7 @@
 package org.pacer.motion
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -12,6 +13,21 @@ class RouteSimulatorTest {
         route = route,
         config = MotionConfig.run(),
     ).simulate(dtSec = 1.0, seed = seed)
+
+    @Test
+    fun `a non-positive time step is rejected even on a standing route`() {
+        // The stationary branch advances its own clock; without a guard a dtSec <= 0 loops
+        // forever. The moving branch is already guarded inside SpeedProfile; this covers the
+        // shared entry so the standing route cannot hang either.
+        val standing = RoutePath(listOf(GeoPoint(1.0, 2.0), GeoPoint(1.0, 2.0)))
+        val standingSim = RouteSimulator(route = standing, config = MotionConfig.run())
+        assertThrows(IllegalArgumentException::class.java) {
+            standingSim.simulate(dtSec = 0.0, seed = 1L)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            RouteSimulator(route = route, config = MotionConfig.run()).simulate(dtSec = 0.0, seed = 1L)
+        }
+    }
 
     @Test
     fun `samples are ordered in time`() {

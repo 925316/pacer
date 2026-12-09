@@ -172,8 +172,9 @@ object RouteEngine {
         // fallback covers a fresh instance carrying the same text.
         if (json === parsedRouteJson || json == parsedRouteJson) return parsedRoute
         val parsed = try {
-            val points = RouteJson.decode(json)
-            if (points.size >= 2) RoutePath(points) else null
+            // fromJson keeps any per-waypoint dwell (§5-8); plain decode would drop it.
+            val route = RoutePath.fromJson(json)
+            if (route.points.size >= 2) route else null
         } catch (t: Throwable) {
             PacerLog.w("route-parse", t)
             null
