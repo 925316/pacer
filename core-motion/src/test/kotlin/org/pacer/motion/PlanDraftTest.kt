@@ -165,6 +165,19 @@ class PlanDraftTest {
     }
 
     @Test
+    fun `the human run preset is a campus three kilometre jog`() {
+        // Product shape: a short warm-up into a ~3.0 m/s plateau, easing back - roughly three
+        // kilometres at a ~6:10/km average on the written speeds alone.
+        val human = PlanDraft.PRESETS.firstOrNull { it.id == "human" } ?: error("no human preset")
+        val draft = human.intoDraft()
+        assertEquals(1140.0, draft.passSeconds, 1e-9)
+        assertEquals(3084.0, draft.passMeters, 1e-6)
+        val paceSecPerKm = draft.passSeconds / (draft.passMeters / 1000.0)
+        assertTrue("pace=$paceSecPerKm", paceSecPerKm in 360.0..380.0) // ~6:10/km
+        assertTrue("total is not 2-3 km", draft.passMeters in 2500.0..3100.0)
+    }
+
+    @Test
     fun `the official example is the documented syntax`() {
         val official = PlanDraft.PRESETS.firstOrNull { it.id == "official" }
         assertNotNull("no official example preset", official)

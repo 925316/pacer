@@ -101,15 +101,22 @@ class PlanDraft(
         const val MAX_DURATION_SEC = 36_000.0
         const val MAX_SPEED_MPS = 30.0
 
-        /** Warm up, settle, fade, and hold. Roughly eight kilometres of running. */
+        /**
+         * Short warm-up, settle, a long steady middle, then a gentle fade: roughly three
+         * kilometres at a 6:10/km average - a campus jog rather than a race.
+         *
+         * The numbers are the *intended* shape on their own (2.0 then 2.5 up to a 3.0 plateau,
+         * easing back to 2.3 m/s). Note that the engine still applies [MotionConfig.fatiguePerKm]
+         * on top of a timed plan, so the fade here is deliberately shallow: stacking a steep
+         * hand-written fade onto the fatigue charge would slow the second half twice.
+         */
         private val HUMAN_RUN = listOf(
-            SpeedPlan.Step(1.6, 300.0),
-            SpeedPlan.Step(2.6, 180.0),
-            SpeedPlan.Step(3.4, 600.0),
-            SpeedPlan.Step(3.2, 600.0),
-            SpeedPlan.Step(2.9, 600.0),
-            SpeedPlan.Step(2.5, 600.0),
-            SpeedPlan.Step(1.6, 300.0),
+            SpeedPlan.Step(2.0, 60.0),
+            SpeedPlan.Step(2.5, 90.0),
+            SpeedPlan.Step(3.0, 300.0),
+            SpeedPlan.Step(2.9, 300.0),
+            SpeedPlan.Step(2.6, 240.0),
+            SpeedPlan.Step(2.3, 150.0),
         )
 
         /**

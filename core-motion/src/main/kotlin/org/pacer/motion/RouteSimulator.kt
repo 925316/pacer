@@ -1,5 +1,7 @@
 package org.pacer.motion
 
+import kotlin.math.cos
+import kotlin.math.sin
 import kotlin.random.Random
 
 /**
@@ -75,6 +77,28 @@ class RouteSimulator(
         } else {
             null
         }
+        // The serpentine is the directional part of the same "off the line" band: PositionJitter
+        // above stays the fine symmetric OU noise, while this swings the reported point to one
+        // side of the route and back - the S a person leaves on a straight stretch, which the
+        // OU walk cannot produce. It rides on the same switch, so turning position noise off
+        // still gives the exact geometric line.
+        val serpentine = if (toggles.positionNoise) {
+            SerpentineDeviation(seed = seed xor SERPENTINE_SEED_SALT)
+        } else {
+            null
+        }
+        // A hand-marked route can carry hundreds of near-collinear vertices, and the raw
+        // per-segment bearing flips from one to the next. Smooth (Douglas-Peucker) and resample
+        // to a uniform arc-length centreline once, then read the travel direction off that, so
+        // the serpentine's lateral axis is a smooth function of distance rather than of the
+        // vertex count. The base point still comes from the exact route below; only the normal
+        // used to tilt it does.
+        val centerline = if (toggles.positionNoise) smoothedCenterline() else null
+        val centerlineScale = if (centerline != null && route.totalLengthMeters > 0.0) {
+            centerline.totalLengthMeters / route.totalLengthMeters
+        } else {
+            1.0
+        }
         // Cadence needs its own stream for the same reason the sky does: a jitter drawn
         // from the process-wide Random made two builds of one run differ in a field this
         // sample carries, so "the same run" was not the same fix.
@@ -94,9 +118,24 @@ class RouteSimulator(
                 // The noise rides on the reported point only. Distance, speed, steps and
                 // the bearing stay those of the geometry, so the run's own numbers still
                 // describe the route it claims to have covered.
-                point = positionJitter?.next(dtSec, jitterRadius)?.let {
-                    GeoMath.offsetMeters(p, it.eastMeters, it.northMeters)
-                } ?: p,
+                point = if (positionJitter != null) {
+                    val wander = positionJitter.next(dtSec, jitterRadius)
+                    val lateral = serpentine?.deviationAt(s.distanceMeters) ?: 0.0
+                    // The travel direction comes from the smoothed centreline so a dense,
+                    // slightly noisy polyline does not tilt the S along a jittering normal.
+                    val travelBearing = centerline
+                        ?.pointAt((s.distanceMeters * centerlineScale).coerceIn(0.0, centerline.totalLengthMeters))
+                        ?.second ?: brg
+                    val rad = Math.toRadians(travelBearing.toDouble())
+                    // Right-of-travel normal is (cos, -sin) in east/north.
+                    GeoMath.offsetMeters(
+                        p,
+                        lateral * cos(rad) + wander.eastMeters,
+                        -lateral * sin(rad) + wander.northMeters,
+                    )
+                } else {
+                    p
+                },
                 speedMps = s.speedMps,
                 bearingDeg = fx.bearingDeg,
                 distanceMeters = s.distanceMeters,
@@ -169,6 +208,20 @@ class RouteSimulator(
     /** Applies an optional per-target guard to the produced stream. */
     private fun maybeGuard(samples: List<FixSample>, profile: TargetProfile?): List<FixSample> =
         if (profile != null) TargetConstraints.apply(samples, profile) else samples
+
+    /**
+     * Arc-length-parameterized, smoothed copy of the route used only to pick the serpentine's
+     * lateral axis. See [SerpentineDeviation.smoothCenterline]. Falls back to the original
+     * geometry when smoothing would collapse a valid route to a single point.
+     */
+    private fun smoothedCenterline(): RoutePath {
+        val smoothed = SerpentineDeviation.smoothCenterline(
+            route.points,
+            epsilonMeters = SMOOTH_EPSILON_METERS,
+            spacingMeters = CENTERLINE_SPACING_METERS,
+        )
+        return if (smoothed.size >= 2) RoutePath(smoothed) else route
+    }
 
     /**
      * A run that stays at the route's only point.
@@ -270,6 +323,19 @@ class RouteSimulator(
          * same stream as something else and two builds of one run would diverge.
          */
         const val POSITION_SEED_SALT = 0x504F534954494F4EL
+
+        /**
+         * And for the serpentine, for the same reason: two builds of one run must produce the
+         * same S. Distinct from [POSITION_SEED_SALT] so the swing and the OU walk are not one
+         * stream with one seed doing two jobs.
+         */
+        const val SERPENTINE_SEED_SALT = 0x53455250454E5449L
+
+        /** Douglas-Peucker tolerance (metres) for the serpentine's smoothed centreline. */
+        const val SMOOTH_EPSILON_METERS = 0.5
+
+        /** Uniform arc-length spacing (metres) for the serpentine's smoothed centreline. */
+        const val CENTERLINE_SPACING_METERS = 1.0
 
         /** How long a stationary run's sample list covers; later moments reuse its last. */
         const val STATIONARY_SECONDS = 60.0

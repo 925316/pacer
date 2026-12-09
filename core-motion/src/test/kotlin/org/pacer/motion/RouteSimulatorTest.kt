@@ -238,4 +238,53 @@ class RouteSimulatorTest {
         assertEquals(run(14L), run(14L))
         assertTrue(run(14L).map { it.point } != run(15L).map { it.point })
     }
+
+    // --- serpentine deviation ----------------------------------------------
+
+    /** A near-straight, densely marked east-west line: the "many close points" case. */
+    private fun denseStraight(n: Int, lengthMeters: Double = 600.0): RoutePath {
+        val lonPerMeter = 1.0 / GeoMath.METERS_PER_DEGREE_LAT
+        val pts = (0..n).map { i ->
+            val f = i.toDouble() / n
+            val latNoise = 0.12 * kotlin.math.sin(i * 1.7) / GeoMath.METERS_PER_DEGREE_LAT
+            GeoPoint(latNoise, f * lengthMeters * lonPerMeter)
+        }
+        return RoutePath(pts)
+    }
+
+    /** Signed north offset in metres (the route runs east, so north is the lateral axis). */
+    private fun lateralMeters(p: GeoPoint): Double = p.lat * GeoMath.METERS_PER_DEGREE_LAT
+
+    @Test
+    fun `serpentine puts a visible S into a dense near-straight route`() {
+        val fixes = RouteSimulator(denseStraight(150, 600.0), MotionConfig.run())
+            .simulate(dtSec = 1.0, seed = 21L)
+        val moving = fixes.filter { it.distanceMeters > 30.0 }
+        assertTrue(moving.isNotEmpty())
+        val lat = moving.map { lateralMeters(it.point) }
+        val rms = kotlin.math.sqrt(lat.sumOf { it * it } / lat.size)
+        val p2p = lat.maxOrNull()!! - lat.minOrNull()!!
+        assertTrue("RMS too small: rms=$rms", rms >= 0.25)
+        assertTrue("peak-to-peak too small: p2p=$p2p", p2p >= 1.0)
+        // The S is smooth: adjacent samples stay a bounded step apart, never a teleport.
+        var maxStep = 0.0
+        for (i in 1 until moving.size) {
+            maxStep = maxOf(maxStep, GeoMath.haversine(moving[i - 1].point, moving[i].point))
+        }
+        assertTrue("maxStep=$maxStep", maxStep < 8.0)
+    }
+
+    @Test
+    fun `the bend survives how densely the same route is marked`() {
+        fun lateralRms(n: Int): Double {
+            val fixes = RouteSimulator(denseStraight(n, 600.0), MotionConfig.run())
+                .simulate(dtSec = 1.0, seed = 22L)
+            val lat = fixes.filter { it.distanceMeters > 30.0 }.map { lateralMeters(it.point) }
+            return kotlin.math.sqrt(lat.sumOf { it * it } / lat.size)
+        }
+        // 100 versus 300 points marking the same 600 m line: the bend must be just as visible,
+        // because the amplitude is a function of arc length, not of the vertex count.
+        assertTrue("coarse RMS too small", lateralRms(100) >= 0.25)
+        assertTrue("dense RMS too small", lateralRms(300) >= 0.25)
+    }
 }
