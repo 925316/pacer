@@ -1,5 +1,8 @@
 package org.pacer.hook.hooks
 
+import android.os.Handler
+import android.os.Looper
+import org.pacer.hook.config.PacerRuntimeConfig
 import org.pacer.hook.utils.PacerLog
 
 /**
@@ -73,5 +76,47 @@ object SystemAccelNative {
     /** Called once from the system-server layer: report what this ROM exposes, do not hook. */
     fun probeOnBoot() {
         PacerLog.i("native-sensor probe: ${probe()}")
+    }
+
+    /**
+     * Starts the run-gated hook loop in system_server.
+     *
+     * Reports the ROM capability once, then watches the simulation `active` flag. The inline
+     * hook is installed only on a false->true transition (a run the user actually started in
+     * THIS boot), never at boot itself - so a stale `active=true` surviving a reboot cannot
+     * install a hook before the framework is ready. When the run stops the rewrite is disabled
+     * (pure pass-through) but the hook stays installed for the next run. If the ROM does not
+     * expose the sendEvents symbol, nothing is installed and the Java sensor hooks remain.
+     */
+    fun startRunGatedHookLoop() {
+        val capability = probe()
+        PacerLog.i("native-sensor probe: $capability")
+        if (!capability.contains("sendEvents=yes")) {
+            PacerLog.i("native-sensor: sendEvents not hookable here; using Java sensor hooks only")
+            return
+        }
+        val handler = Handler(Looper.getMainLooper())
+        var prevActive = PacerRuntimeConfig.active
+        val poll = object : Runnable {
+            override fun run() {
+                try {
+                    val active = PacerRuntimeConfig.active
+                    if (active && !prevActive) {
+                        if (install()) {
+                            setEnabled(true)
+                            PacerLog.i("native-sensor: hook installed + ON for active run")
+                        }
+                    } else if (!active && prevActive) {
+                        setEnabled(false)
+                        PacerLog.i("native-sensor: run stopped, rewrite disabled")
+                    }
+                    prevActive = active
+                } catch (t: Throwable) {
+                    PacerLog.w("native-sensor-loop", t)
+                }
+                handler.postDelayed(this, 1000L)
+            }
+        }
+        handler.postDelayed(poll, 1500L)
     }
 }
