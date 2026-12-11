@@ -25,8 +25,8 @@ object ValueNoise1D {
     /** 2^53 as a Double, the denominator that maps the top 53 hash bits into [0,1). */
     private const val TWO_POW_53 = 9007199254740992.0
 
-    private const val GOLDEN = 0x9E3779B97F4A7C15uL.toLong()
-    private const val OCTAVE_SALT = 0xD1B54A32D192ED03uL.toLong()
+    private val GOLDEN = 0x9E3779B97F4A7C15uL.toLong()
+    private val OCTAVE_SALT = 0xD1B54A32D192ED03uL.toLong()
 
     /**
      * SplitMix64 finalizer. Deterministic, avalanches every input bit into every output bit.

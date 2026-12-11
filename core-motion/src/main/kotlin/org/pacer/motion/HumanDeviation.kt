@@ -266,7 +266,7 @@ class HumanDeviation(
         private const val TONE_SEED_SALT = 0x544F4E455F534545L
         private const val ENV_SEED_SALT = 0x454E565F53454544L
         private const val PHASE_SEED_SALT = 0x50484153455F5345L
-        private const val ENV_SEED_STEP = 0x9E3779B97F4A7C15uL.toLong()
+        private val ENV_SEED_STEP = 0x9E3779B97F4A7C15uL.toLong()
         private const val DRIFT_SALT = 0x44524946545F5345L
         private const val BUMP_SALT = 0x42554D505F534545L
         private const val OVERSHOOT_SALT = 0x4F5645525F534545L
