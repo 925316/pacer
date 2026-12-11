@@ -77,27 +77,33 @@ class RouteSimulator(
         } else {
             null
         }
-        // The serpentine is the directional part of the same "off the line" band: PositionJitter
-        // above stays the fine symmetric OU noise, while this swings the reported point to one
-        // side of the route and back - the S a person leaves on a straight stretch, which the
-        // OU walk cannot produce. It rides on the same switch, so turning position noise off
-        // still gives the exact geometric line.
-        val serpentine = if (toggles.positionNoise) {
-            SerpentineDeviation(seed = seed xor SERPENTINE_SEED_SALT)
-        } else {
-            null
-        }
         // A hand-marked route can carry hundreds of near-collinear vertices, and the raw
         // per-segment bearing flips from one to the next. Smooth (Douglas-Peucker) and resample
         // to a uniform arc-length centreline once, then read the travel direction off that, so
-        // the serpentine's lateral axis is a smooth function of distance rather than of the
-        // vertex count. The base point still comes from the exact route below; only the normal
-        // used to tilt it does.
+        // the lateral axis is a smooth function of distance rather than of the vertex count. The
+        // base point still comes from the exact route below; only the normal used to tilt it does.
+        // Built before the human model because its straight runs and turns are read off it.
         val centerline = if (toggles.positionNoise) smoothedCenterline() else null
         val centerlineScale = if (centerline != null && route.totalLengthMeters > 0.0) {
             centerline.totalLengthMeters / route.totalLengthMeters
         } else {
             1.0
+        }
+        // The human lateral model is the directional part of the same "off the line" band:
+        // PositionJitter above stays the fine symmetric OU noise, while this swings the reported
+        // point to one side and back - a lazy, *irregular* S (incommensurate multi-tone + slow
+        // drift) rather than the old single fixed 30 m tone, plus sparse bumps on long straights
+        // and a slight inside cut at turns. It rides the same switch, so turning position noise
+        // off still gives the exact geometric line. It is built from the smoothed centreline so
+        // its straight runs and turns share the travel normal's arc-length frame.
+        val human = if (toggles.positionNoise) {
+            HumanDeviation(
+                seed = seed xor SERPENTINE_SEED_SALT,
+                shape = centerline?.let { RouteShape.from(it) },
+                centerlineScale = centerlineScale,
+            )
+        } else {
+            null
         }
         // Cadence needs its own stream for the same reason the sky does: a jitter drawn
         // from the process-wide Random made two builds of one run differ in a field this
@@ -120,7 +126,7 @@ class RouteSimulator(
                 // describe the route it claims to have covered.
                 point = if (positionJitter != null) {
                     val wander = positionJitter.next(dtSec, jitterRadius)
-                    val lateral = serpentine?.deviationAt(s.distanceMeters) ?: 0.0
+                    val lateral = human?.deviationAt(s.distanceMeters) ?: 0.0
                     // The travel direction comes from the smoothed centreline so a dense,
                     // slightly noisy polyline does not tilt the S along a jittering normal.
                     val travelBearing = centerline
