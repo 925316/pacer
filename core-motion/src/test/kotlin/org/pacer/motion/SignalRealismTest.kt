@@ -160,4 +160,45 @@ class SignalRealismTest {
         val realism = SignalRealism(seed = 8L)
         assertEquals(123f, realism.next(0.0, 0.0, 1.0, 123f).bearingDeg, 1e-6f)
     }
+
+    @Test
+    fun `satellites rise from a cold start instead of starting full`() {
+        // A cold receiver acquires a handful of satellites and the count climbs toward the
+        // steady band as it locks on; it does not start at 11 while accuracy reads 30 m.
+        val realism = SignalRealism(toggles = RealismToggles(signalDropout = false), seed = 1L)
+        val counts = (0..120).map { realism.next(it.toDouble(), 3.0, 1.0, 0f).satellites }
+        val first = counts.first()
+        val last = counts.last()
+        assertTrue("cold start satellite count too high: $first", first <= 6)
+        assertTrue("never rose to a steady sky: first=$first last=$last", last >= 8)
+        assertTrue("satellite count fell during lock-on", last > first)
+        assertTrue("a satellite count hit zero", counts.all { it > 0 })
+        // The early window is clearly lower than the settled window (a trend, not white noise).
+        val earlyMean = counts.take(5).average()
+        val lateMean = counts.takeLast(5).average()
+        assertTrue("no upward trend: early=$earlyMean late=$lateMean", lateMean > earlyMean + 2.0)
+    }
+
+    @Test
+    fun `satellite changes are slow, not per-frame white noise`() {
+        val realism = SignalRealism(toggles = RealismToggles(signalDropout = false), seed = 2L)
+        val counts = (0..200).map { realism.next(it.toDouble(), 3.0, 1.0, 0f).satellites }
+        // Settled sky: adjacent samples rarely jump by more than one satellite.
+        val jumps = counts.takeLast(120).zipWithNext { a, b -> kotlin.math.abs(a - b) }
+        val bigJumps = jumps.count { it > 2 }
+        assertTrue("satellite count churned every frame: bigJumps=$bigJumps", bigJumps <= 6)
+    }
+
+    @Test
+    fun `settled accuracy breathes over a plausible band, not a constant 5`() {
+        val realism = SignalRealism(seed = 4L)
+        val settled = (60..200).map { realism.next(it.toDouble(), 3.0, 1.0, 0f).accuracyMeters.toDouble() }
+        val mean = settled.average()
+        val sd = kotlin.math.sqrt(settled.sumOf { (it - mean) * (it - mean) } / settled.size)
+        // A steady fix still wanders a few hundred millimetres around ~5 m (4..7 band, not flat).
+        assertTrue("settled accuracy mean=$mean out of band", mean in 4.0..7.0)
+        assertTrue("settled accuracy is a constant", sd > 0.1)
+        assertTrue("settled accuracy too volatile: sd=$sd", sd < 1.0)
+        assertTrue("accuracy never left ~5.0", settled.distinct().size > 10)
+    }
 }

@@ -1,6 +1,7 @@
 package org.pacer.motion
 
 import kotlin.math.cos
+import kotlin.math.roundToLong
 import kotlin.math.sin
 import kotlin.random.Random
 
@@ -108,22 +109,33 @@ class RouteSimulator(
         // Cadence needs its own stream for the same reason the sky does: a jitter drawn
         // from the process-wide Random made two builds of one run differ in a field this
         // sample carries, so "the same run" was not the same fix.
-        val cadenceRng = Random(seed xor STRIDE_SEED_SALT)
+        val cadenceModel = CadenceModel(seed xor STRIDE_SEED_SALT)
+        // The geometric bearing is piecewise constant (a vertex is a step jump); smooth it
+        // so the reported course sweeps through a corner over a few frames and carries a
+        // degree of noise on a straight, the way a real receiver's course does.
+        val bearingSmoother = BearingSmoother(seed xor BEARING_SEED_SALT)
         val out = ArrayList<FixSample>(run.samples.size)
+        // The reported cadence and the step count come from this ONE accumulator: the
+        // increment `cadence/60 * dt` is exactly what the cadence field claims, so
+        // `steps` and `cadence` in a single fix can never disagree.
+        var stepsAcc = 0.0
         for (i in run.samples.indices) {
             val s = run.samples[i]
             val (p, brg) = route.pointAt(s.distanceMeters)
             val fx = realism.next(s.tSec, s.speedMps, dtSec, brg)
-            val cadence = StrideLinker.cadenceForSpeed(s.speedMps, rng = cadenceRng)
+            val cadence = cadenceModel.next(s.speedMps, dtSec)
+            if (i > 0) stepsAcc += cadence / 60.0 * dtSec
+            val cumSteps = stepsAcc.roundToLong()
+            val smoothBearing = bearingSmoother.next(fx.bearingDeg, s.speedMps, dtSec, s.tSec)
             // The walk widens only while this fix's claim is still above its settled value,
             // so a cold receiver does not draw its position on the line it just said it
             // could be 30 m away from. See PositionJitter.radiusForAccuracy.
             val jitterRadius = PositionJitter.radiusForAccuracy(fx.accuracyMeters, steadyAccuracyMeters)
             out += FixSample(
                 tSec = s.tSec,
-                // The noise rides on the reported point only. Distance, speed, steps and
-                // the bearing stay those of the geometry, so the run's own numbers still
-                // describe the route it claims to have covered.
+                // The noise rides on the reported point only. Distance, speed and steps stay
+                // those of the geometry, so the run's own numbers still describe the route it
+                // claims to have covered; the bearing is the smoothed course (BearingSmoother).
                 point = if (positionJitter != null) {
                     val wander = positionJitter.next(dtSec, jitterRadius)
                     val lateral = human?.deviationAt(s.distanceMeters) ?: 0.0
@@ -143,18 +155,18 @@ class RouteSimulator(
                     p
                 },
                 speedMps = s.speedMps,
-                bearingDeg = fx.bearingDeg,
+                bearingDeg = smoothBearing,
                 distanceMeters = s.distanceMeters,
                 phase = s.phase,
                 accuracyMeters = fx.accuracyMeters,
                 altitudeMeters = fx.altitudeMeters,
                 satellites = fx.satellites,
                 signalDropout = fx.dropout,
-                cumulativeSteps = run.cumulativeSteps[i],
+                cumulativeSteps = cumSteps,
                 cadenceSpm = cadence,
             )
         }
-        return maybeGuard(insertDwells(out, dtSec), targetProfile)
+        return maybeGuard(insertDwells(out, dtSec, seed), targetProfile)
     }
 
     /**
@@ -165,35 +177,69 @@ class RouteSimulator(
      * that "waits at the gate" still flows straight through it - the coordinates would never
      * hold still, which is the whole point of a dwell.
      *
-     * Dwell samples copy the signal fields of the fix that reached the waypoint (accuracy,
-     * altitude, satellites) rather than advancing the realism stream out of order, and carry
-     * speed 0, cadence 0 and a constant distance so the stop reads as a stop.
+     * A standing fix is NOT a frozen one. A real phone at rest still wanders a metre or so
+     * (multipath, ionosphere, a hand adjusting its grip), so each dwell sample carries an OU
+     * position walk under [DWELL_JITTER_RADIUS], and the accuracy / altitude / satellite
+     * fields keep evolving on a slow value-noise curve rather than being copied bit-for-bit
+     * from the arriving sample - a coordinate sequence that repeats to the last bit is the
+     * one thing no receiver produces. The dwell length itself gets a small per-seed jitter
+     * (+/-10%) so the stop is not exactly the value the route carried.
      */
-    private fun insertDwells(samples: List<FixSample>, dtSec: Double): List<FixSample> {
+    private fun insertDwells(samples: List<FixSample>, dtSec: Double, seed: Long): List<FixSample> {
         if (route.totalWaitSeconds <= 0.0) return samples
         val waypoints = route.dwellPoints()
         if (waypoints.isEmpty()) return samples
+
+        // One OU walk per build, reused across dwells: the offset is relative to each
+        // waypoint's own base point, so carrying the state across stops is fine and keeps
+        // the wander continuous rather than restarting from zero at every gate.
+        val dwellJitter = if (toggles.positionNoise) {
+            PositionJitter(
+                radiusMeters = DWELL_JITTER_RADIUS,
+                seed = seed xor DWELL_POS_SEED_SALT,
+            )
+        } else {
+            null
+        }
+        val envSeed = seed xor DWELL_ENV_SEED_SALT
+        val durationSeed = seed xor DWELL_DURATION_SEED_SALT
+
         val out = ArrayList<FixSample>(samples.size + 8)
         var outTime = samples.firstOrNull()?.tSec ?: 0.0
         var prevDistance = -1.0
         var wp = 0
+        var dwellIndex = 0L
         for (s in samples) {
             // A waypoint reached at or before this sample, not already dwelled.
             while (wp < waypoints.size && waypoints[wp].first <= s.distanceMeters + 1e-6) {
                 val (d, w) = waypoints[wp]
                 if (d > prevDistance + 1e-6 && w > 1e-9) {
+                    val factor = 1.0 + DWELL_DURATION_JITTER * (2.0 * ValueNoise1D.hash01(durationSeed, dwellIndex) - 1.0)
+                    val dwellSec = (w * factor).coerceAtLeast(dtSec * 0.5)
+                    val basePoint = route.pointAt(d).first
                     var emitted = 0.0
-                    while (emitted + 1e-9 < w) {
+                    while (emitted + 1e-9 < dwellSec) {
+                        val wander = dwellJitter?.next(dtSec, DWELL_JITTER_RADIUS)
+                        val point = if (wander != null) {
+                            GeoMath.offsetMeters(basePoint, wander.eastMeters, wander.northMeters)
+                        } else {
+                            basePoint
+                        }
+                        val accNoise = ValueNoise1D.fbm(envSeed, outTime, DWELL_ENV_CELL_SEC, DWELL_ENV_OCTAVES)
+                        val altNoise = ValueNoise1D.fbm(envSeed + 1, outTime, DWELL_ENV_CELL_SEC, DWELL_ENV_OCTAVES)
+                        val satNoise = ValueNoise1D.fbm(envSeed + 2, outTime, DWELL_SAT_CELL_SEC, DWELL_ENV_OCTAVES)
                         out += FixSample(
                             tSec = outTime,
-                            point = route.pointAt(d).first,
+                            point = point,
                             speedMps = 0.0,
                             bearingDeg = out.lastOrNull()?.bearingDeg ?: s.bearingDeg,
                             distanceMeters = d,
                             phase = MotionPhase.IDLE,
-                            accuracyMeters = s.accuracyMeters,
-                            altitudeMeters = s.altitudeMeters,
-                            satellites = s.satellites,
+                            accuracyMeters = (s.accuracyMeters * (1.0 + DWELL_ACC_SWING * accNoise))
+                                .toFloat().coerceAtLeast(0.5f),
+                            altitudeMeters = s.altitudeMeters + DWELL_ALT_SWING * altNoise,
+                            satellites = (s.satellites + Math.round(DWELL_SAT_SWING * satNoise).toInt())
+                                .coerceAtLeast(1),
                             signalDropout = false,
                             cumulativeSteps = s.cumulativeSteps,
                             cadenceSpm = 0.0,
@@ -201,6 +247,7 @@ class RouteSimulator(
                         outTime += dtSec
                         emitted += dtSec
                     }
+                    dwellIndex++
                 }
                 wp++
             }
@@ -336,6 +383,28 @@ class RouteSimulator(
          * stream with one seed doing two jobs.
          */
         const val SERPENTINE_SEED_SALT = 0x53455250454E5449L
+
+        /** Salts for the bearing smoother and the dwell model, each its own stream. */
+        const val BEARING_SEED_SALT = 0x42454152494E4753L
+        const val DWELL_POS_SEED_SALT = 0x4457454C4C5F504FL
+        const val DWELL_ENV_SEED_SALT = 0x4457454C4C5F4545L
+        const val DWELL_DURATION_SEED_SALT = 0x4457454C4C5F4455L
+
+        /** Cap of the dwell's standing-position OU walk (metres); a resting fix wanders ~1 m. */
+        const val DWELL_JITTER_RADIUS = 0.8
+
+        /** Per-seed fractional jitter on a dwell's length (so it is not exactly `waitSec`). */
+        const val DWELL_DURATION_JITTER = 0.10
+
+        /** Value-noise cell (seconds) / octaves for the evolving dwell signal fields. */
+        const val DWELL_ENV_CELL_SEC = 5.0
+        const val DWELL_SAT_CELL_SEC = 4.0
+        const val DWELL_ENV_OCTAVES = 2
+
+        /** Relative accuracy swing, altitude swing (m) and satellite swing (count) during a dwell. */
+        const val DWELL_ACC_SWING = 0.12
+        const val DWELL_ALT_SWING = 0.15
+        const val DWELL_SAT_SWING = 2.0
 
         /** Douglas-Peucker tolerance (metres) for the serpentine's smoothed centreline. */
         const val SMOOTH_EPSILON_METERS = 0.5

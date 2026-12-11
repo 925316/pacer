@@ -49,9 +49,24 @@ object StrideLinker {
     }
 
     /**
-     * Instantaneous cadence (steps/min) for a speed, with small random jitter,
-     * clamped into [MIN_CADENCE_SPM, MAX_CADENCE_SPM]. Zero speed yields zero.
-     * When [strideMeters] is omitted the speed-dependent stride is used.
+     * The physical cadence implied by [speedMps] and the speed-dependent stride, with no
+     * jitter and no band clamp: `speed / stride(speed) * 60`. At a slow shuffle this is
+     * ~50-60 SPM, which is what a real walker produces - not the old 100 SPM floor.
+     */
+    fun rawCadenceForSpeed(speedMps: Double): Double {
+        require(speedMps >= 0) { "speedMps must be non-negative" }
+        if (speedMps <= 0.0) return 0.0
+        return speedMps / strideForSpeed(speedMps) * 60.0
+    }
+
+    /**
+     * Instantaneous cadence (steps/min) for a speed, with small random jitter.
+     *
+     * Only the UPPER band is clamped ([MAX_CADENCE_SPM]): a slow speed is allowed to
+     * report below [MIN_CADENCE_SPM], because a 0.5 m/s shuffle really is ~58 SPM and the
+     * old floor turned 0.05..1.05 m/s into a flat 100 SPM plateau. Zero speed yields zero.
+     * Callers that feed the live fix stream should prefer [CadenceModel], which replaces
+     * this per-sample white jitter with a smooth OU wobble.
      */
     fun cadenceForSpeed(
         speedMps: Double,
@@ -62,7 +77,7 @@ object StrideLinker {
         if (speedMps <= 0.05) return 0.0
         val raw = speedMps / strideMeters * 60.0
         val jittered = raw + (rng.nextDouble() * 2 - 1) * CADENCE_JITTER_SPM
-        return jittered.coerceIn(MIN_CADENCE_SPM, MAX_CADENCE_SPM)
+        return jittered.coerceIn(0.0, MAX_CADENCE_SPM)
     }
 
     /**

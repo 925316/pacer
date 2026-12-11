@@ -56,7 +56,11 @@ class WaitStopsTest {
         for (i in 1 until withWait.size) {
             assertTrue("t[$i] ${withWait[i].tSec} < ${withWait[i - 1].tSec}", withWait[i].tSec >= withWait[i - 1].tSec)
         }
-        // The dwell pushes the run's end out by the wait seconds.
-        assertEquals(noWait.last().tSec + 3.0, withWait.last().tSec, 1e-6)
+        // The dwell pushes the run's end out by roughly the wait seconds. The length now
+        // carries a small per-seed jitter (so a stop is not exactly the value the route
+        // carried), and the clock advances in whole one-second samples, so allow the band
+        // rather than the old exact 3.0 s.
+        val added = withWait.last().tSec - noWait.last().tSec
+        assertTrue("added=$added", added in 2.0..5.0)
     }
 }

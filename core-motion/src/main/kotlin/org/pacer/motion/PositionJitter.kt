@@ -101,6 +101,16 @@ class PositionJitter(
         const val COLD_START_MULTIPLIER = 2.0
 
         /**
+         * How far above the settled accuracy still counts as "settled" for the walk.
+         *
+         * The steady accuracy breathes through a slow OU process (roughly 4..7 m around a
+         * 5 m steady value). Up to this multiple of the steady value the walk stays at
+         * [STEADY_CAP_METERS]; only a colder claim widens it. 1.5 lets a 5 m fix breathe to
+         * 7.5 m without touching the band, while a 30 m cold fix still widens to the cap.
+         */
+        const val STEADY_BREATH_FACTOR = 1.5f
+
+        /**
          * Cap for a fix that has settled.
          *
          * Steady state, not a target: [radiusForAccuracy] only ever returns this or the
@@ -117,7 +127,15 @@ class PositionJitter(
          * with accuracy warmup switched off walks at [STEADY_CAP_METERS] exactly as before.
          */
         fun radiusForAccuracy(accuracyMeters: Float, steadyAccuracyMeters: Float): Double {
-            if (steadyAccuracyMeters <= 0f || accuracyMeters <= steadyAccuracyMeters) {
+            if (steadyAccuracyMeters <= 0f) {
+                return STEADY_CAP_METERS
+            }
+            // The settled accuracy breathes a little around its steady value (SignalRealism
+            // rides a slow OU process, ~4..7 m); that breathing must not widen the walk, or
+            // every ordinary fix would stretch the measured path. Only a genuinely cold fix -
+            // one still claiming more than [STEADY_BREATH_FACTOR] times the settled value -
+            // widens it.
+            if (accuracyMeters <= steadyAccuracyMeters * STEADY_BREATH_FACTOR) {
                 return STEADY_CAP_METERS
             }
             val excess = accuracyMeters / steadyAccuracyMeters
