@@ -74,10 +74,37 @@ class RouteStore(context: Context) {
      * is what has been kept. Reading is cheap (one preference, a few dozen entries), so
      * there is no cache to invalidate when the other screen saves something.
      */
-    fun savedRoutes(): SavedRoutes = SavedRoutes.parse(prefs.getString(KEY_SAVED, "") ?: "")
+    fun savedRoutes(): SavedRoutes = SavedRoutes.parse(rawSavedRoutes())
+
+    /** The raw stored route JSON, so a caller can tell a corrupt store from an empty one. */
+    fun rawSavedRoutes(): String = prefs.getString(KEY_SAVED, "") ?: ""
+
+    /**
+     * True when the stored list exists but decodes to nothing.
+     *
+     * [SavedRoutes.parse] is deliberately tolerant - any unreadable byte becomes an empty
+     * list - so without this check a corrupt store looks exactly like "no routes yet", and
+     * the next save would overwrite it with a single route, losing the rest. A blank value or
+     * `[]` is genuinely empty; anything else that parses to zero entries is unreadable.
+     */
+    fun savedRoutesCorrupted(): Boolean {
+        val raw = rawSavedRoutes()
+        if (raw.isBlank() || raw.trim() == "[]") return false
+        return SavedRoutes.parse(raw).size == 0
+    }
 
     fun saveNamedRoutes(routes: SavedRoutes) {
-        prefs.edit().putString(KEY_SAVED, routes.toJson()).apply()
+        // Keep the original bytes before overwriting a store this app could not read: the
+        // first save/import after a corrupt upgrade would otherwise silently destroy every
+        // named route. The backup lives under its own key, so it is preserved, not shown.
+        if (savedRoutesCorrupted()) {
+            prefs.edit()
+                .putString(KEY_SAVED_BACKUP, rawSavedRoutes())
+                .putString(KEY_SAVED, routes.toJson())
+                .apply()
+        } else {
+            prefs.edit().putString(KEY_SAVED, routes.toJson()).apply()
+        }
     }
 
     private companion object {
@@ -90,5 +117,8 @@ class RouteStore(context: Context) {
 
         /** The named-route list; separate from the draft on purpose. */
         const val KEY_SAVED = "saved_routes"
+
+        /** Where a corrupt saved-route store is kept before it is ever overwritten. */
+        const val KEY_SAVED_BACKUP = "saved_routes_backup"
     }
 }

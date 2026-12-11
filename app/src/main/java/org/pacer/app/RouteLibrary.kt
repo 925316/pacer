@@ -38,6 +38,18 @@ object RouteLibrary {
     data class Found(val name: String, val points: List<GeoPoint>)
 
     /**
+     * Shell metacharacters and path separators a route filename must never contain.
+     *
+     * The root path turns a filename from `ls` into a shell word; the folder under Download is
+     * writable by other apps and by anything the user unpacks there, so a name like
+     * `'; rm -rf /sdcard; #.json` used to close the quote and run arbitrary root commands.
+     */
+    private val UNSAFE_NAME_CHARS = charArrayOf(
+        '\'', '"', '`', '$', ';', '&', '|', '<', '>', '(', ')', '{', '}', '[', ']',
+        '*', '?', '!', '#', '~', '\\', '/',
+    )
+
+    /**
      * Collects route files from every source we can reach. [treeUri] is the folder the user
      * granted via SAF (the reliable path for files placed by other apps); the rest are
      * best-effort supplements.
@@ -138,19 +150,31 @@ object RouteLibrary {
     // --- 3. Root shell (files owned by any app) --------------------------------------
 
     private fun scanRootShell(): List<Found> {
-        val listing = execSu("ls -1 /sdcard/Download/${RouteExport.FOLDER} 2>/dev/null")
-            ?: return emptyList()
+        val dir = "/sdcard/Download/${RouteExport.FOLDER}"
+        val listing = execSu("ls -1 -- ${shQuote(dir)} 2>/dev/null") ?: return emptyList()
         val out = ArrayList<Found>()
         val seen = HashSet<String>()
         for (raw in listing.lineSequence()) {
             val fileName = raw.trim()
             if (fileName.isEmpty() || !fileName.endsWith(".json", ignoreCase = true)) continue
-            val text = execSu("cat '/sdcard/Download/${RouteExport.FOLDER}/$fileName' 2>/dev/null")
-                ?: continue
+            // A filename here is untrusted input (any app can drop a file in the folder), so
+            // validate it before it touches a shell, and quote it even so.
+            if (!isSafeFileName(fileName)) continue
+            val text = execSu("cat -- ${shQuote("$dir/$fileName")} 2>/dev/null") ?: continue
             addParsed(out, seen, fileName, text)
         }
         return out
     }
+
+    /** Rejects names containing a shell metacharacter, a path separator or a control char. */
+    private fun isSafeFileName(name: String): Boolean {
+        if (name == "." || name == "..") return false
+        if (name.any { it.isISOControl() }) return false
+        return name.none { it in UNSAFE_NAME_CHARS }
+    }
+
+    /** POSIX single-quote: wrap in '...' and turn every ' into '\'' so it stays literal. */
+    private fun shQuote(value: String): String = "'" + value.replace("'", "'\\''") + "'"
 
     /** Runs `su -c <cmd>`; null on any failure, timeout, or non-zero exit. */
     private fun execSu(cmd: String): String? = try {

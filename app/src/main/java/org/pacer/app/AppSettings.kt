@@ -15,7 +15,13 @@ class AppSettings(context: Context) {
     private val prefs = context.getSharedPreferences("pacer_app", Context.MODE_PRIVATE)
 
     var language: Language
-        get() = Language.of(prefs.getString(KEY_LANGUAGE, null))
+        get() {
+            // No saved choice yet: follow the system language rather than forcing English,
+            // so a Chinese phone opens in Chinese on the first run. A stored tag (the user
+            // picked one on the startup or settings page) always wins.
+            val stored = prefs.getString(KEY_LANGUAGE, null)
+            return if (stored != null) Language.of(stored) else Language.systemDefault()
+        }
         set(value) {
             prefs.edit().putString(KEY_LANGUAGE, value.tag).apply()
         }

@@ -189,6 +189,15 @@ internal class TileMapView(
     /** The camera moved (pan/zoom/centre); the page recomputes the insert highlight from this. */
     var onCameraMoved: (() -> Unit)? = null
 
+    /**
+     * A tile fetch failed.
+     *
+     * Fired from the fetch thread for every failed tile; a page uses a running count to show a
+     * one-off hint ("basemap may not be loading") without interrupting with a dialog. Purely
+     * observational - it does not change retrying, which [TileCache] still spreads out.
+     */
+    var onTileFailure: (() -> Unit)? = null
+
     /** Which source this is, for the page to say out loud. */
     val label: String get() = source.label
 
@@ -313,6 +322,9 @@ internal class TileMapView(
      * failing.
      */
     private fun onTileFailed() {
+        // Observational only: let the page count failures for a one-off hint. The retry
+        // scheduling below is unrelated and unchanged.
+        onTileFailure?.invoke()
         if (retryPosted) return
         retryPosted = true
         postDelayed(retryRedraw, TileCache.RETRY_AFTER_MS)

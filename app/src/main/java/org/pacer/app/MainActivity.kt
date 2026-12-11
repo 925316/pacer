@@ -27,7 +27,6 @@ import org.pacer.motion.GeoMath
 import org.pacer.motion.GeoPoint
 import org.pacer.motion.MotionConfig
 import org.pacer.motion.MotionOwner
-import org.pacer.motion.MapDefaults
 import org.pacer.motion.MotionSeed
 import org.pacer.motion.PacePlan
 import org.pacer.motion.RealismToggles
@@ -1632,8 +1631,21 @@ class MainActivity : Activity() {
         if (!::savedRouteBox.isInitialized) return
         savedRouteBox.removeAllViews()
         val routes = store.savedRoutes()
+        // A store that exists but cannot be decoded is not "no routes": say so instead of
+        // showing an empty list. The original bytes are kept on the next save (RouteStore
+        // backs a corrupt store up before overwriting it), so this is a warning, not a loss.
+        if (store.savedRoutesCorrupted()) {
+            savedRouteBox.addView(
+                TextView(this).apply {
+                    text = strings.savedRoutesUnreadable
+                    textSize = 12f
+                    setTextColor(0xFFB00020.toInt())
+                    setPadding(0, 4, 0, 8)
+                },
+            )
+        }
         if (routes.size == 0) {
-            savedRouteBox.addView(hint(strings.noSavedRoutes))
+            if (!store.savedRoutesCorrupted()) savedRouteBox.addView(hint(strings.noSavedRoutes))
             return
         }
         val currentId = currentSavedRouteId(routes)
@@ -1826,10 +1838,19 @@ class MainActivity : Activity() {
             confirmReplace { startStraight(true, onStarted) }
             return false
         }
-        // A free run still needs a place to start. A drawn route supplies it from its first
-        // point; with nothing drawn the map's own default centre stands in, so Run does
-        // something sensible from a fresh install instead of silently refusing.
-        val start = draft.points.firstOrNull() ?: MapDefaults.CENTER
+        // Nothing drawn means nowhere honest to start. The old code fell back to the map's
+        // default centre (Urumqi) and launched a run from coordinates the user never chose,
+        // which reads as a glitch rather than "you have not drawn a route yet". Refuse, say
+        // why, and offer the map. One waypoint is still enough: joystick mode starts from it.
+        if (draft.points.isEmpty()) {
+            setNotice(
+                strings.startNeedsRouteOnMap,
+                NoticeKind.FAILURE,
+                NoticeAction(strings.openMapAction) { openRouteMap() },
+            )
+            return false
+        }
+        val start = draft.points.first()
         val lat = start.lat
         val lon = start.lon
         val speed = speedMps()

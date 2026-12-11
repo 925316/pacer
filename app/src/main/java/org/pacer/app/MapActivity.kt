@@ -94,6 +94,17 @@ class MapActivity : Activity() {
     private var layer: MapLayer = MapLayer.ROAD
     private var map: TileMapView? = null
 
+    /**
+     * A quiet line under the map that appears once when tiles keep failing.
+     *
+     * Non-blocking on purpose: a grey map needs an explanation, not a dialog in the way of the
+     * map the user is trying to use. Reset per basemap so a hint from a dead source does not
+     * hang over one that works.
+     */
+    private lateinit var tileHint: TextView
+    private var tileFailureCount = 0
+    private var tileHintShown = false
+
     /** Enabled only while a waypoint is selected. */
     private lateinit var removeButton: Button
 
@@ -295,6 +306,16 @@ class MapActivity : Activity() {
             mapHolder,
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, MAP_WEIGHT),
         )
+        // Directly under the map, hidden until tiles keep failing: a grey basemap reads as
+        // "broken app" otherwise, and the user cannot tell it from open water or farmland.
+        tileHint = TextView(this).apply {
+            text = strings.tileLoadFailedHint
+            textSize = 12f
+            setTextColor(0xFFB00020.toInt())
+            setPadding(0, dp(4), 0, dp(4))
+            visibility = View.GONE
+        }
+        column.addView(tileHint)
         column.addView(
             android.widget.ScrollView(this).apply { addView(controls) },
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, CONTROLS_WEIGHT),
@@ -326,6 +347,11 @@ class MapActivity : Activity() {
      * The camera is carried across a switch: the user picked a place, not a projection.
      */
     private fun installMap() {
+        // A new source starts clean: a "basemap failed" hint from the previous one must not
+        // sit over a source that works.
+        tileFailureCount = 0
+        tileHintShown = false
+        tileHint.visibility = View.GONE
         val previous = map
         val center = previous?.let { holder ->
             // Recover the centre by asking the current grid where the middle of the view is.
@@ -369,6 +395,18 @@ class MapActivity : Activity() {
         }
         // The camera moved under a stationary reticle: re-aim the insert highlight.
         created.onCameraMoved = { updateInsertHighlight() }
+        // Count failed tiles; the first time enough fail, show the hint once (never a dialog).
+        // Fired from the fetch thread, so hop to the UI thread before touching views.
+        created.onTileFailure = {
+            runOnUiThread {
+                if (tileHintShown || isFinishing || isDestroyed) return@runOnUiThread
+                tileFailureCount++
+                if (tileFailureCount >= TILE_FAILURE_HINT_THRESHOLD) {
+                    tileHintShown = true
+                    tileHint.visibility = View.VISIBLE
+                }
+            }
+        }
         created.onWaypointMoving = { index, point ->
             // Nothing pushed or saved here: this fires dozens of times per drag. The draft is
             // updated in place so the map and the length follow the finger; ONE undo snapshot
@@ -994,6 +1032,14 @@ class MapActivity : Activity() {
 
         /** The map never gets shorter than this, however many controls there are. */
         const val MAP_MIN_HEIGHT_DP = 220
+
+        /**
+         * How many failed tiles make the page explain the grey map.
+         *
+         * A single screen asks for a couple of dozen tiles, so a handful of failures is noise;
+         * this many means the source is really not answering.
+         */
+        const val TILE_FAILURE_HINT_THRESHOLD = 6
 
         /** Share of the stretchy space the map takes versus the control shelf (1.7 : 1). */
         const val MAP_WEIGHT = 1.7f

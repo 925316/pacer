@@ -1,11 +1,14 @@
 package org.pacer.app
 
+import java.util.Locale
+
 /**
  * The two languages the interface is written in.
  *
- * English is the default, not the system language: the app's own output - route names, log
- * lines, the self-check report - is English, and the choice is stored rather than re-derived
- * on every start.
+ * The first launch follows the system language (a `zh*` locale opens in Chinese, anything
+ * else in English) instead of always starting in English; once the user picks a language that
+ * choice is stored and honoured on every later start. [DEFAULT] is only the fallback for an
+ * unknown stored tag - it is not what a fresh install shows.
  */
 enum class Language(val tag: String, val label: String) {
     ENGLISH("en", "English"),
@@ -17,6 +20,13 @@ enum class Language(val tag: String, val label: String) {
 
         /** The language for a stored tag, or [DEFAULT] when the tag is unknown. */
         fun of(tag: String?): Language = entries.firstOrNull { it.tag == tag } ?: DEFAULT
+
+        /**
+         * The language to open in when the user has never chosen one: Chinese for a system
+         * locale whose language starts with `zh`, English otherwise.
+         */
+        fun systemDefault(): Language =
+            if (Locale.getDefault().language.startsWith("zh", ignoreCase = true)) CHINESE else ENGLISH
     }
 }
 
@@ -288,6 +298,12 @@ interface Strings {
     val routeNeedsTwoPoints: String
     val routeName: String
     val noSavedRoutes: String
+
+    /**
+     * Shown in place of "no saved routes" when the stored list exists but cannot be decoded:
+     * the data is kept (backed up) rather than cleared, so the user is told, not shown empty.
+     */
+    val savedRoutesUnreadable: String
     val routeGone: String
     val waypointCountSuffix: String
     val renamed: String
@@ -362,6 +378,9 @@ interface Strings {
     val simulatingAtSpeed: String
     val repeatingSuffix: String
     val noTilesForLayer: String
+
+    /** A non-blocking line under the map when tiles keep failing, so grey never looks broken. */
+    val tileLoadFailedHint: String
     val jumpHint: String
     val jumpGo: String
     val jumpBad: String
@@ -664,6 +683,9 @@ object EnglishStrings : Strings {
         "A named route needs two distinct waypoints; this draft is not one yet."
     override val routeName = "Route name"
     override val noSavedRoutes = "No saved routes yet."
+    override val savedRoutesUnreadable =
+        "The saved routes could not be read. The original data has been kept as a backup, " +
+            "not cleared; you can re-import the route files or check the stored data."
     override val routeGone = "That route is no longer in the store."
     override val waypointCountSuffix = "waypoints"
     override val renamed = "Renamed."
@@ -739,6 +761,8 @@ object EnglishStrings : Strings {
     override val simulatingAtSpeed = "Simulating %d waypoints at %.1f m/s%s."
     override val repeatingSuffix = ", repeating"
     override val noTilesForLayer = "%s has no %s tiles."
+    override val tileLoadFailedHint =
+        "The basemap may have failed to load: check your network or switch the basemap source."
     override val jumpHint = "Paste coordinates or a map link (lat, lng)"
     override val jumpGo = "Go"
     override val jumpBad = "Could not read a coordinate from that."
@@ -1022,6 +1046,8 @@ object ChineseStrings : Strings {
     override val routeNeedsTwoPoints = "命名路线需要两个不同的路径点，当前草稿还不满足。"
     override val routeName = "路线名称"
     override val noSavedRoutes = "还没有已保存的路线。"
+    override val savedRoutesUnreadable =
+        "已保存的路线读取失败。原始数据已保留为备份，没有被清空；可以重新导入路线文件，或检查已存数据。"
     override val routeGone = "该路线已不在存储中。"
     override val waypointCountSuffix = "个路径点"
     override val renamed = "已重命名。"
@@ -1081,6 +1107,7 @@ object ChineseStrings : Strings {
     override val simulatingAtSpeed = "正以 %.1f 米/秒模拟 %d 个路径点%s。"
     override val repeatingSuffix = "，循环"
     override val noTilesForLayer = "%s 没有 %s 图层。"
+    override val tileLoadFailedHint = "底图可能加载失败：检查网络或切换底图源。"
     override val jumpHint = "粘贴坐标或地图链接（纬度, 经度）"
     override val jumpGo = "定位"
     override val jumpBad = "没能从这段文字里读出坐标。"
