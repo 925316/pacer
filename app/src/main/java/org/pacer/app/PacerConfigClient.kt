@@ -247,7 +247,9 @@ object PacerConfigClient {
             // that outlives any one run, and a Start must not silently clear it.
             .also { editor -> coordinateOverrides?.let { editor.putString("coord_overrides", it) } }
             .apply()
-        Log.i(TAG, "simulation started lat=$lat lon=$lon speed=$speed route=${routeJson.isNotEmpty()}")
+        // No coordinates in the log: it lands in logcat where any app with log access can
+        // read it. Speed and whether a route is attached are enough to debug a start.
+        Log.i(TAG, "simulation started speed=$speed route=${routeJson.isNotEmpty()}")
         return true
     }
 
@@ -383,12 +385,18 @@ object PacerConfigClient {
     fun teleport(lat: Double, lon: Double) {
         val p = prefs ?: return
         if (!canTeleport()) return
+        val now = System.currentTimeMillis()
         p.edit()
             .putLong("lat", java.lang.Double.doubleToRawLongBits(lat))
             .putLong("lon", java.lang.Double.doubleToRawLongBits(lon))
-            .putLong("start_ts", System.currentTimeMillis())
+            .putLong("start_ts", now)
+            // Reset the elapsed anchor too. Without this the next fix derives its position
+            // from the ORIGINAL run start, so the subject is flung along the current heading
+            // by speed * run-elapsed - kilometres away - instead of standing at the point
+            // just chosen. anchorHere() reads anchor_ts; start_ts alone is not enough.
+            .putLong("anchor_ts", now)
             .apply()
-        Log.i(TAG, "simulation moved to $lat, $lon")
+        Log.i(TAG, "simulation moved")
     }
 
     /**
